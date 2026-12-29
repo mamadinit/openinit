@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.ico binary
+*.png binary
+internal/policy/lists/* linguist-generated

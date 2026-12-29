@@ -1,0 +1,93 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  VERSION: ${{ inputs.version || format('0.0.{0}', github.run_number) }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Format, vet and unit tests
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+          go vet ./...
+          # unsafe.Pointer(uintptr) is how Windows passes window handles
+          GOOS=windows go vet -unsafeptr=false ./...
+          go test ./...
+      - name: Translations are complete
+        run: python3 test/translations.py
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Build the package
+        run: packaging/build-deb.sh
+      - name: Install it on Debian 13
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:trixie sh -ec '
+            apt-get update -q >/dev/null; apt-get install -yq --no-install-recommends /dist/*.deb >/dev/null
+            openinit version
+            cd /usr/share/openinit && python3 -c "from openinit_gui import app"'
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist/*.deb, if-no-files-found: error }
+
+  linux-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Prepare
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq openvpn nftables iptables dnsmasq-base dbus python3-gi curl uidmap >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+      - name: End-to-end test
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          test/run.sh tunnel failover ipv6 apps proxy auth hotspot > out.log 2>&1 && ok=1 || ok=
+          cat out.log
+          [ "$ok" ] || { echo "::error title=Linux end-to-end::$(grep -E "FAIL|== " out.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: Unit tests
+        run: go test ./...
+      - name: Build the installer
+        shell: pwsh
+        run: packaging\windows\build.ps1 -Version $env:VERSION
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*-setup.exe, if-no-files-found: error }
+      - name: End-to-end test
+        shell: pwsh
+        run: test\windows\run.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-screenshot, path: dist/window.png, if-no-files-found: ignore }

@@ -1,0 +1,378 @@
+#!/bin/bash
+# One scenario, already inside its namespaces. See run.sh.
+#
+#   main ns (this machine) -- 192.168.50.0/24 -- "inet" ns (router, sites, DNS, VPN server)
+name=$1 work=$2 here=$(cd "$(dirname "$0")" && pwd)
+dir=$work/$name
+fails=0
+export PATH=$work/bin:$PATH:/usr/sbin
+
+ok() { echo "  ok    $1"; }
+bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
+# is DESCRIPTION WANT GOT
+is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: want '$2', got '$3'"; fi; }
+connect() { # gives up early, so that a broken build fails fast
+	timeout 12 openinit connect || { echo "  FAIL  could not connect"; openinit logs | tail -n 25; tail -n 5 $dir/daemon.log $dir/server.log; exit 1; } >&2
+}
+get() { curl -4 -s -m 5 "$@" 2>/dev/null || echo "error"; }
+until_() { for _ in $(seq 50); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
+status() { openinit status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["'"$1"'"])'; }
+is_status() { [ "$(status status)" = "$1" ]; }
+
+VPN=10.8.0.2 DIRECT=192.168.50.2
+IN="ip netns exec inet"
+
+mount -t tmpfs tmpfs /run
+mkdir -p /run/netns /run/systemd/resolve
+echo "nameserver 192.168.50.1" | tee /run/systemd/resolve/{resolv,stub-resolv}.conf >/dev/null
+ip link set lo up
+ip netns add inet
+ip link add eth0 type veth peer name eth0 netns inet
+ip addr add 192.168.50.2/24 dev eth0
+ip -6 addr add 2001:db8:50::2/64 dev eth0 nodad
+ip link set eth0 up
+$IN ip link set lo up
+$IN ip addr add 192.168.50.1/24 dev eth0
+$IN ip -6 addr add 2001:db8:50::1/64 dev eth0 nodad
+$IN ip link set eth0 up
+ip route add default via 192.168.50.1
+ip -6 route add default via 2001:db8:50::1
+for a in 217.218.1.1 217.218.1.2 93.184.216.34 93.184.216.35 93.184.216.36 93.184.216.37 198.51.100.1 8.8.8.8 1.1.1.1; do
+	$IN ip addr add $a/32 dev lo
+done
+$IN ip -6 addr add 2606:4700::1/128 dev lo nodad
+$IN ip tuntap add dev tun0 mode tun
+$IN ip addr add 10.8.0.1/24 dev tun0
+$IN ip link set tun0 up
+
+cat >$dir/server.conf <<X
+dev tun0
+dev-type tun
+port 1194
+proto udp
+local 198.51.100.1
+server 10.8.0.0 255.255.255.0
+topology subnet
+ca $work/pki/ca.crt
+cert $work/pki/server.crt
+key $work/pki/server.key
+dh none
+tls-crypt $work/pki/ta.key
+keepalive 1 4
+push "redirect-gateway def1"
+push "dhcp-option DNS 10.8.0.1"
+push "route 10.99.0.0 255.255.0.0"
+script-security 2
+dns-updown disable
+disable-dco
+verb 3
+X
+cat >$dir/client.ovpn <<X
+client
+dev tun
+proto udp
+remote vpn.server.com 1194
+nobind
+remote-cert-tls server
+ca ../pki/ca.crt
+cert ../pki/client.crt
+key ../pki/client.key
+tls-crypt ../pki/ta.key
+up /bin/false
+X
+[ $name = ipv6 ] && cat >>$dir/server.conf <<X
+server-ipv6 fd00:8::/64
+push "route-ipv6 ::/0"
+X
+if [ $name = auth ]; then
+	cat >$dir/verify <<'X'
+#!/bin/sh
+[ "$(sed -n 1p "$1")" = ali ] && [ "$(sed -n 2p "$1")" = 'pa"ss\word' ]
+X
+	chmod +x $dir/verify
+	echo "auth-user-pass-verify $dir/verify via-file" >>$dir/server.conf
+	echo "auth-user-pass" >>$dir/client.ovpn
+fi
+start_server() { $IN openvpn --config $dir/server.conf >>$dir/server.log 2>&1 & server=$!; }
+start_server
+$IN python3 "$here/internet.py" $dir/dns.log >$dir/internet.log 2>&1 &
+until_ grep -q ready $dir/internet.log || cat $dir/internet.log
+
+cat >$dir/bus.conf <<X
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>system</type><listen>unix:path=/run/bus</listen>
+<policy context="default"><allow user="*"/><allow own="*"/><allow send_type="*"/><allow receive_type="*"/><allow send_destination="*"/></policy></busconfig>
+X
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/bus
+dbus-daemon --config-file=$dir/bus.conf --nofork --nopidfile --nosyslog 2>$dir/bus.log &
+until_ test -S /run/bus
+if [ $name = hotspot ] || [ $name = gui ]; then
+	ip netns add phone
+	ip link add wlan0 type veth peer name wlan0 netns phone
+	ip link set wlan0 up
+	python3 "$here/fake_nm.py" wlan0 >$dir/nm.log 2>&1 &
+	until_ busctl --address=$DBUS_SYSTEM_BUS_ADDRESS status org.freedesktop.NetworkManager
+fi
+
+if [ $name = resolved ]; then
+	# The usual Ubuntu setup: a stub resolver that binds its queries to a link.
+	rm -rf /run/systemd/resolve
+	/usr/lib/systemd/systemd-resolved >$dir/resolved.log 2>&1 &
+	until_ resolvectl status || cat $dir/resolved.log
+	resolvectl dns eth0 192.168.50.1
+fi
+
+export OPENINIT_STATE_DIR=$dir/state
+cg=$(cut -d: -f3 /proc/self/cgroup)
+start_daemon() {
+	OPENINIT_CGROUP=${cg#/}/openinit openinitd >>$dir/daemon.log 2>&1 & daemon=$!
+	until_ openinit status
+}
+start_daemon
+clean() { # nothing of ours may stay behind
+	is "$1: no firewall table left" "" "$(nft list tables | grep openinit)"
+	is "$1: no routing rules left" 3 "$(ip -4 rule | wc -l)"
+	is "$1: no IPv6 rules left" 2 "$(ip -6 rule | wc -l)"
+}
+
+if [ $name = gui ]; then
+	# Private display, session bus and home: the real desktop is not involved.
+	mkdir -p $dir/home $dir/shots
+	mount -t tmpfs tmpfs /tmp/.X11-unix
+	HOME=$dir/home XDG_CONFIG_HOME=$dir/home/.config XDG_RUNTIME_DIR=$dir/home GSETTINGS_BACKEND=memory \
+		GDK_BACKEND=x11 GSK_RENDERER=cairo WAYLAND_DISPLAY= DBUS_SESSION_BUS_ADDRESS= LANG=C.UTF-8 NO_AT_BRIDGE=1 GTK_A11Y=none \
+		xvfb-run -a -s "-screen 0 1000x1000x24" dbus-run-session -- \
+		python3 "$here/gui_check.py" $dir/shots $dir/client.ovpn 2>&1 || fails=1
+	[ -n "${SHOTS:-}" ] && cp $dir/shots/*.png "$SHOTS"
+	exit $fails
+fi
+
+is "before: direct" $DIRECT "$(get http://foreign.com)"
+[ $fails = 0 ] || { cat $dir/internet.log; exit 1; } # the test bed itself is broken
+openinit import $dir/client.ovpn --name "test profile" 2>&1 | sed 's/^/  | /'
+
+case $name in
+tunnel)
+	openinit set auto_connect false
+	is "connect" "connected to test profile, address $VPN" "$(connect)"; is_status connected || exit 1
+	: >$dir/dns.log
+	is "foreign site uses the VPN" $VPN "$(get http://foreign.com)"
+	is "Iranian address is direct" $DIRECT "$(get http://217.218.1.1)"
+	is ".ir name on a foreign address is direct" $DIRECT "$(get http://cdn.ir)"
+	is "foreign names are only asked through the VPN" "" "$(grep foreign.com $dir/dns.log | grep -v "^$VPN")"
+	is ".ir names are asked directly" "$DIRECT" "$(grep cdn.ir $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	is "local names are asked directly" "$DIRECT" "$(get http://printer.lan >/dev/null; grep printer.lan $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	is "hard-coded DNS is caught" "93.184.216.34" "$(dig +short +time=2 +tries=1 @8.8.8.8 foreign.com)"
+	is "LAN stays reachable" $DIRECT "$(get http://192.168.50.1)"
+	is "IPv6 cannot leak" error "$(get -6 'http://[2606:4700::1]')"
+	python3 -m http.server 8000 --directory /run/netns >/dev/null 2>&1 &
+	sleep 0.5
+	$IN ip addr add 203.0.113.9/32 dev lo
+	is "incoming connections from outside still work" 200 \
+		"$($IN curl -s -m 4 --interface 203.0.113.9 -o /dev/null -w '%{http_code}' http://192.168.50.2:8000/)"
+	is "announced private network uses the VPN" "10.99.0.1 dev openinit0" "$(ip route get 10.99.0.1 | grep -o '10.99.0.1 dev openinit0')"
+
+	openinit domain vpn add https://forced.com/page >/dev/null
+	is "forced domain on an Iranian address uses the VPN" $VPN "$(get http://forced.com)"
+	openinit domain direct add listed.com >/dev/null
+	is "direct domain covers subdomains" $DIRECT "$(get http://sub.listed.com)"
+	openinit iran vpn
+	is "iran vpn: address" $VPN "$(get http://217.218.1.1)"
+	is "iran vpn: domain" $VPN "$(get http://cdn.ir)"
+	openinit iran direct
+	is "iran direct again" $DIRECT "$(get http://cdn.ir)"
+	openinit mode proxy >/dev/null
+	is "switch to proxy while connected" "$DIRECT $VPN" "$(get http://foreign.com) $(get -x socks5h://127.0.0.1:1080 http://foreign.com)"
+	openinit mode tunnel
+	is "and back" $VPN "$(get http://foreign.com)"
+
+	openinit disconnect
+	clean "disconnect"
+	is "after disconnect" $DIRECT "$(get http://foreign.com)"
+	;;
+failover)
+	openinit domain vpn add forced.com >/dev/null
+	connect >/dev/null || exit 1
+	kill $server; wait $server 2>/dev/null
+	until_ is_status reconnecting
+	is "server lost" reconnecting "$(status status)"
+	is "no leak while reconnecting" error "$(get http://foreign.com)"
+	is "Iranian sites work while reconnecting" $DIRECT "$(get http://site.ir)"
+	start_server
+	for _ in $(seq 150); do is_status connected && break; sleep 0.1; done
+	is "reconnected by itself" $VPN "$(get http://foreign.com)"
+
+	pkill -9 -f "openvpn --config /run/openinit"
+	until_ is_status blocked
+	is "openvpn died: kill switch" blocked "$(status status)"
+	is "kill switch refuses at once" error "$(get -m 2 http://93.184.216.34)"
+	is "Iranian sites work while blocked" $DIRECT "$(get http://site.ir)"
+	is "connect again from blocked" "connected to test profile, address $VPN" "$(connect)"
+	is "works again" $VPN "$(get http://foreign.com)"
+	openinit disconnect
+	clean "disconnect"
+	is "after disconnect" $DIRECT "$(get http://foreign.com)"
+
+	openinit set kill_switch false
+	connect >/dev/null || exit 1
+	pkill -9 -f "openvpn --config /run/openinit"
+	until_ is_status disconnected
+	is "kill switch off: back to direct" $DIRECT "$(get http://foreign.com)"
+	clean "kill switch off"
+
+	connect >/dev/null || exit 1
+	kill -9 $daemon; sleep 0.5
+	is "openvpn quits when the daemon crashes" "" "$(pgrep -f 'openvpn --config /run/openinit')"
+	start_daemon
+	clean "restart after a crash"
+	is "settings survive a restart" "vpn     forced.com" "$(openinit domain list | grep forced)"
+	connect >/dev/null || exit 1
+	kill $daemon; wait $daemon
+	clean "daemon stopped"
+	;;
+resolved)
+	connect >/dev/null || exit 1
+	: >$dir/dns.log
+	resolvectl status openinit0 | sed 's/^/  | /'
+	is "foreign site uses the VPN" $VPN "$(get http://foreign.com)"
+	is "foreign names only go through the VPN" "$VPN" "$(grep foreign.com $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	is ".ir name on a foreign address is direct" $DIRECT "$(get http://cdn.ir)"
+	is ".ir names are asked directly" "$DIRECT" "$(grep cdn.ir $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	resolvectl revert openinit0; resolvectl flush-caches; : >$dir/dns.log
+	is "redirect alone also works: foreign" $VPN "$(get http://listed.com)"
+	is "redirect alone also works: .ir" $DIRECT "$(get http://cdn.ir)"
+	is "redirect alone: no leak" "$VPN" "$(grep listed.com $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	pkill -9 -f "openvpn --config /run/openinit"; until_ is_status blocked
+	is "blocked: .ir still resolves" $DIRECT "$(get http://site.ir)"
+	is "blocked: foreign fails" error "$(get http://foreign.com)"
+	openinit disconnect
+	clean "disconnect"
+	is "after disconnect" $DIRECT "$(get http://foreign.com)"
+	;;
+ipv6)
+	connect >/dev/null || exit 1
+	is "IPv6 uses the VPN" fd00:8::1000 "$(get -6 'http://[2606:4700::1]')"
+	is "IPv4 uses the VPN" $VPN "$(get -4 http://foreign.com)"
+	openinit split listed
+	is "listed only: IPv6 is direct" 2001:db8:50::2 "$(get -6 'http://[2606:4700::1]')"
+	openinit disconnect
+	clean "disconnect"
+	;;
+apps)
+	mkdir -p /run/app && cp $(readlink -f $(command -v curl)) /run/app/myapp
+	my() { /run/app/myapp -s -m 5 "$@" 2>/dev/null || echo error; }
+	connect >/dev/null || exit 1
+	is "app is not special yet" $VPN "$(my http://foreign.com)"
+	openinit app direct add /run/app/myapp >/dev/null
+	# A long-running app: retries every 0.2 s from one process.
+	loop() { bash -c 'exec -a x /run/app/myapp -s -m 20 -H "Connection: close" "http://93.184.216.34/[1-90]" -w "\n" --rate 5/s' >$1 & }
+	loop $dir/ex; sleep 4
+	is "excluded app goes direct" $DIRECT "$(tail -1 $dir/ex)"
+	is "excluded from early on" 0 "$(sed 1,12d $dir/ex | grep -c $VPN)"
+	is "other programs stay on the VPN" $VPN "$(get http://foreign.com)"
+	openinit app direct remove /run/app/myapp >/dev/null
+	sleep 1
+	is "removing the rule works on a running app" $VPN "$(tail -1 $dir/ex)"
+
+	openinit split listed
+	openinit app vpn add /run/app/myapp >/dev/null
+	sleep 1.5
+	is "listed only: other programs are direct" $DIRECT "$(get http://foreign.com)"
+	is "listed only: the app uses the VPN" $VPN "$(tail -1 $dir/ex)"
+	openinit domain vpn add listed.com >/dev/null
+	is "listed only: listed domain uses the VPN" $VPN "$(get http://listed.com)"
+	: >$dir/dns.log; get http://foreign.com >/dev/null
+	is "listed only: names still go through the VPN" "$VPN" "$(grep foreign.com $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	openinit disconnect
+	clean "disconnect"
+	is "unknown program is refused" 1 "$(openinit app direct add nosuchprog >/dev/null 2>&1; echo $?)"
+	;;
+proxy)
+	openinit mode proxy >/dev/null
+	connect >/dev/null || exit 1
+	S="-x socks5h://127.0.0.1:1080" H="-x http://127.0.0.1:1080"
+	is "system traffic is untouched" $DIRECT "$(get http://foreign.com)"
+	is "SOCKS5 uses the VPN" $VPN "$(get $S http://foreign.com)"
+	is "SOCKS5 with an address" $VPN "$(get -x socks5://127.0.0.1:1080 http://93.184.216.34)"
+	is "HTTP uses the VPN" $VPN "$(get $H http://foreign.com)"
+	is "HTTP CONNECT uses the VPN" $VPN "$(get -p $H http://foreign.com)"
+	is "HTTP keep-alive" "$VPN$VPN" "$(get $H http://foreign.com/a http://foreign.com/b)"
+	is "Iranian name is direct" $DIRECT "$(get $S http://cdn.ir)"
+	is "Iranian address is direct" $DIRECT "$(get $H http://217.218.1.1)"
+	is "local services are not exposed" error "$(get $S http://127.0.0.1:1080)"
+	is "UDP over SOCKS5 uses the VPN" "$VPN hi" "$(python3 - <<'X'
+import socket, struct
+t = socket.create_connection(("127.0.0.1", 1080)); t.sendall(b"\5\1\0"); t.recv(2)
+t.sendall(b"\5\3\0\1\0\0\0\0\0\0"); r = t.recv(10); port = struct.unpack(">H", r[8:10])[0]
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.settimeout(4)
+u.sendto(b"\0\0\0\3\x0bforeign.com" + struct.pack(">H", 7) + b"hi", ("127.0.0.1", port))
+print(u.recv(200)[10:].decode())
+X
+)"
+	python3 -m http.server 1099 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 0.6
+	is "taken port is reported" 1 "$(openinit set proxy_port 1099 2>/dev/null; echo $?)"
+	is "and the old port keeps working" $VPN "$(get $S http://foreign.com)"
+	openinit set proxy_port 1081
+	is "new port" $VPN "$(get -x socks5h://127.0.0.1:1081 http://foreign.com)"
+	openinit disconnect
+	clean "disconnect"
+	is "proxy is closed" error "$(get -x socks5h://127.0.0.1:1081 http://foreign.com)"
+	;;
+auth)
+	call() { busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 "$@"; }
+	id=$(openinit list | awk '{print $NF}')
+	call Connect s $id
+	until_ is_status auth; is "asks for a login" auth "$(status status)"
+	call SubmitAuth sssb ali wrong "" false
+	until_ sh -c "openinit status --json | grep -q '\"failed\":true'"
+	is "says the login was rejected" True "$(openinit status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["auth"]["failed"])')"
+	call SubmitAuth sssb ali 'pa"ss\word' "" true
+	until_ is_status connected; is "connects after the right one" connected "$(status status)"
+	openinit disconnect
+	is "remembers it" "connected to test profile, address $VPN" "$(connect 2>&1)"
+	is "list does not reveal it" "" "$(call ListProfiles | grep -oF '\"password\"')"
+	is "stored files are private" "600 700" "$(stat -c %a $dir/state/profiles/*.json) $(stat -c %a $dir/state)"
+	is "cannot delete while in use" 1 "$(openinit remove "test profile" 2>/dev/null; echo $?)"
+	openinit disconnect
+	openinit remove test && is "deleted" "" "$(openinit list)"
+	;;
+hotspot)
+	P="ip netns exec phone"
+	connect >/dev/null || exit 1
+	openinit hotspot on --ssid "خانه" --password "12345678" | sed 's/^/  | /'
+	sysctl -qw net.ipv4.ip_forward=1
+	nft 'table ip nmshared { chain p { type nat hook postrouting priority srcnat; ip saddr 10.42.0.0/24 ip daddr != 10.42.0.0/24 masquerade; }; }'
+	$P ip link set lo up; $P ip addr add 10.42.0.7/24 dev wlan0; $P ip link set wlan0 up; $P ip route add default via 10.42.0.1
+	resolve() { $P dig +short +time=3 +tries=1 @$1 $2 A; }
+	is "phone: names resolve" 93.184.216.34 "$(resolve 10.42.0.1 foreign.com)"
+	is "phone: its own DNS choice is caught" 93.184.216.35 "$(resolve 8.8.8.8 cdn.ir)"
+	pget() { $P curl -s -m 5 "$@" || echo error; }
+	is "phone: foreign site uses the VPN" $VPN "$(pget http://93.184.216.34)"
+	is "phone: Iranian address is direct" $DIRECT "$(pget http://217.218.1.1)"
+	is "phone: Iranian name is direct" $DIRECT "$(pget http://93.184.216.35)"
+	openinit mode proxy >/dev/null
+	is "phone uses the VPN in proxy mode too" $VPN "$(pget http://93.184.216.34)"
+	is "phone resolves in proxy mode" 93.184.216.34 "$(resolve 10.42.0.1 foreign.com)"
+	openinit mode tunnel
+	openinit set hotspot '{"via_vpn": false}'
+	is "phone: VPN sharing off" $DIRECT "$(pget http://93.184.216.34)"
+	openinit set hotspot '{"via_vpn": true}'
+	pkill -9 -f "openvpn --config /run/openinit"; until_ is_status blocked
+	is "phone: kill switch" error "$(pget http://93.184.216.34)"
+	openinit disconnect
+	is "status" True "$(status hotspot)"
+	is "short password is refused" 1 "$(openinit hotspot on --password 123 2>/dev/null; echo $?)"
+	openinit hotspot off
+	is "off" False "$(status hotspot)"
+	is "no iptables rules left" "" "$(iptables -S 2>/dev/null | grep openinit)"
+	clean "off"
+	;;
+esac
+
+if [ $fails -gt 0 ] && [ -n "${DEBUG:-}" ]; then
+	echo "--- daemon log"; tail -n 25 $dir/daemon.log
+	echo "--- openvpn log"; openinit logs 2>/dev/null | tail -n 25
+	[ -s $dir/nm.log ] && { echo "--- nm"; tail -n 5 $dir/nm.log; }
+	echo "--- server log"; tail -n 5 $dir/server.log
+fi
+exit $((fails > 0))

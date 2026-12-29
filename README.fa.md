@@ -1,0 +1,52 @@
+# openinit
+
+[English](README.md) · فارسی
+
+کلاینت OpenVPN برای لینوکس و ویندوز، با رابط گرافیکی فارسی و انگلیسی و خط فرمان.
+
+- **حالت تانل**: کل ترافیک سیستم از VPN، همراه محافظ قطعی (kill switch) و جلوگیری از نشت DNS و IPv6
+- **حالت پروکسی**: فقط یک پورت SOCKS5/HTTP محلی، بدون تغییر مسیر سیستم
+- **اسپلیت تونل**: بر اساس برنامه، دامنه و کشور (سایت‌های ایرانی مستقیم یا از VPN)
+- **هات‌اسپات**: اشتراک VPN با وای‌فای، همراه کد QR (در ویندوز آزمایشی)
+
+## نصب
+
+فایل‌ها در [صفحه‌ی ریلیزها](https://github.com/mamadinit/openinit/releases/latest) هستند.
+
+**لینوکس** (دبیان ۱۳، اوبونتو ۲۵٫۰۴ یا تازه‌تر):
+
+```bash
+sudo apt install ./openinit_*_amd64.deb
+```
+
+حذف: `sudo apt remove openinit` (با `purge` کانفیگ‌ها هم پاک می‌شوند).
+
+**ویندوز** (۱۰ یا ۱۱، ۶۴ بیتی، نسخه‌ی بتا): فایل `openinit-*-windows-x64-setup.exe` را اجرا کن. فایل نصب امضای دیجیتال ندارد؛ در هشدار SmartScreen روی «More info» و بعد «Run anyway» بزن. توضیح بیشتر: [docs/windows.md](docs/windows.md)
+
+## خط فرمان
+
+```
+openinit import my.ovpn            openinit connect
+openinit status                    openinit disconnect
+openinit mode proxy                openinit iran direct
+openinit app direct add firefox    openinit domain vpn add example.com
+openinit split listed              openinit hotspot on
+openinit logs -f                   openinit help
+```
+
+## قانون‌ها به ترتیب اولویت
+
+1. برنامه‌ای که در لیست «بدون VPN» است، همیشه مستقیم می‌رود.
+2. دامنه‌هایی که خودت اضافه کرده‌ای (اگر دو قانون بخورد، دقیق‌تر برنده است).
+3. سایت‌های ایرانی: `.ir`، چند دامنه‌ی معروف، و همه‌ی آدرس‌های IP ایران.
+4. بقیه: VPN؛ یا در حالت «فقط موارد انتخابی»، مستقیم.
+
+شبکه‌ی محلی (مودم، پرینتر) همیشه مستقیم است. قانون تازه روی اتصال‌های تازه اعمال می‌شود؛ صفحه‌ای که باز بوده را یک بار تازه کن.
+
+## محدودیت‌ها
+
+- اگر مرورگر DNS رمزگذاری‌شده‌ی خودش را داشته باشد، قانون دامنه دور می‌خورد و فقط قانون IP می‌ماند. در مرورگر «Secure DNS» را خاموش کن.
+- سایت‌هایی که پشت یک CDN مشترک‌اند IP یکسان دارند؛ مستقیم کردن یکی ممکن است چند سایت دیگر را هم مستقیم کند.
+- کانفیگ TAP پشتیبانی نمی‌شود. گزینه‌هایی از فایل که برنامه اجرا می‌کنند (`up`، `plugin` و…) عمداً کنار گذاشته می‌شوند.
+
+راهنمای کامل، معماری و روش ساخت به انگلیسی: [docs/usage.md](docs/usage.md)، [docs/architecture.md](docs/architecture.md)، [CONTRIBUTING.md](CONTRIBUTING.md)

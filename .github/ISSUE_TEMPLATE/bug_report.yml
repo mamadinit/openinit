@@ -1,0 +1,28 @@
+name: Bug report
+description: Something does not work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations: { required: true }
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Linux, Windows]
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: Output of `openinit version`, and your distribution or Windows version
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: Output of `openinit logs`. Remove your server's address, and never paste keys or passwords.
+      render: text

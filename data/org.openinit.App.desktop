@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=openinit
+GenericName=VPN client
+GenericName[fa]=کلاینت VPN
+Comment=OpenVPN client with split tunneling, proxy mode and hotspot sharing
+Comment[fa]=کلاینت OpenVPN با اسپلیت تونل، حالت پروکسی و هات‌اسپات
+Exec=openinit-gui %F
+Icon=org.openinit.App
+Terminal=false
+Categories=Network;
+Keywords=vpn;openvpn;proxy;hotspot;ovpn;وی پی ان;پروکسی;
+MimeType=application/x-openvpn-profile;
+StartupNotify=true

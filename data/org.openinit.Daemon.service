@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.openinit.Daemon
+Exec=/bin/false
+User=root
+SystemdService=openinitd.service

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>openinit</vendor>
+  <action id="org.openinit.control">
+    <description>Control the openinit VPN</description>
+    <description xml:lang="fa">کنترل VPN با openinit</description>
+    <message>Authentication is required to control the VPN</message>
+    <message xml:lang="fa">برای کنترل VPN باید هویت خود را تأیید کنید</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

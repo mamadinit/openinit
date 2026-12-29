@@ -1,0 +1,308 @@
+// e2e checks an installed openinit on a real Windows machine against the
+// server that test/windows/server.sh runs. It changes the network settings of
+// the machine it runs on; use it on a throw-away machine only.
+//
+//	e2e.exe CLIENT.ovpn PROBE.exe
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/net/websocket"
+	"golang.org/x/sys/windows/registry"
+)
+
+const (
+	page    = "203.0.113.80:80"   // exists only behind the VPN
+	echo    = "203.0.113.80:9999" // the same, UDP
+	real    = "1.0.0.1:443"       // refused by the VPN server, so reachable only directly
+	ntp     = "216.239.35.0:123"  // the same, UDP
+	iranian = "5.160.0.1"
+	foreign = "8.8.8.8"
+)
+
+var (
+	dir    = filepath.Join(os.Getenv("ProgramFiles"), "openinit")
+	failed []string
+	probes = map[string]string{}
+)
+
+func expect(what string, ok bool, detail ...any) {
+	if ok {
+		fmt.Println("  ok   ", what)
+		return
+	}
+	line := what + "  " + fmt.Sprint(detail...)
+	fmt.Println("  FAIL ", line)
+	failed = append(failed, line)
+}
+
+func run(name string, args ...string) string {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if err != nil && s == "" {
+		s = err.Error()
+	}
+	return s
+}
+
+func cli(args ...string) string { return run(filepath.Join(dir, "openinit.exe"), args...) }
+
+func must(args ...string) string {
+	out, err := exec.Command(filepath.Join(dir, "openinit.exe"), args...).CombinedOutput()
+	expect("openinit "+strings.Join(args, " "), err == nil, string(out))
+	return string(out)
+}
+
+func status() (s struct {
+	Status, Error, Last_problem string
+	Rx                          uint64
+}) {
+	json.Unmarshal([]byte(cli("status", "--json")), &s)
+	return
+}
+
+func ps(script string) string {
+	return run("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+}
+
+// probe runs a copy of the probe; "yes" means the connection worked.
+func probe(which, kind, target string, rest ...string) string {
+	return run(probes[which], append([]string{kind, target}, rest...)...)
+}
+
+func yes(s string) bool { return strings.HasPrefix(s, "yes") }
+
+func checkYes(what, got string) { expect(what, yes(got), got) }
+func checkNo(what, got string)  { expect(what, !yes(got), got) }
+
+func wait(f func() bool, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(300 * time.Millisecond) {
+		if f() {
+			return true
+		}
+	}
+	return f()
+}
+
+func routeVia(ip string) string {
+	return ps("(Find-NetRoute -RemoteIPAddress " + ip + " | Select-Object -Last 1).InterfaceAlias")
+}
+
+func ourRoutes() string {
+	return ps("@(Get-NetRoute -ErrorAction SilentlyContinue | Where-Object { $_.RouteMetric -in 4917,4918 }).Count")
+}
+
+func physicalIP() string {
+	c, err := net.Dial("udp4", foreign+":53")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
+func main() {
+	config, tool := os.Args[1], os.Args[2]
+	for _, n := range []string{"plain", "chosen"} {
+		data, err := os.ReadFile(tool)
+		if err != nil {
+			panic(err)
+		}
+		probes[n], _ = filepath.Abs("probe-" + n + ".exe")
+		if err := os.WriteFile(probes[n], data, 0o755); err != nil {
+			panic(err)
+		}
+	}
+	ip := physicalIP()
+	fmt.Println("physical address", ip)
+
+	fmt.Println("== before")
+	checkNo("the page is unreachable without the VPN", probe("plain", "http", page))
+	checkYes("the real internet works", probe("plain", "tcp", real))
+	checkYes("real UDP works", probe("plain", "ntp", ntp))
+
+	must("import", config, "--name", "ci")
+	// Keeps this machine's own connection to GitHub alive.
+	for _, d := range []string{"github.com", "githubusercontent.com", "githubapp.com", "windows.net", "azure.com"} {
+		must("domain", "direct", "add", d)
+	}
+
+	fmt.Println("== tunnel mode")
+	must("connect", "ci")
+	checkYes("the page opens through the VPN", probe("plain", "http", page))
+	checkYes("UDP goes through the VPN", probe("plain", "udp", echo))
+	checkNo("a foreign address does not bypass the VPN", probe("plain", "tcp", real))
+	checkNo("binding to the network card does not bypass it", probe("plain", "tcp", real, ip))
+	checkYes("names of the VPN resolve", probe("plain", "http", "page.test:80"))
+	via := routeVia(foreign)
+	expect("foreign addresses are routed to the VPN", via == "openinit", via)
+	via = routeVia(iranian)
+	expect("Iranian addresses are routed directly", via != "openinit" && via != "", via)
+	must("iran", "vpn")
+	via = routeVia(iranian)
+	expect("they use the VPN when asked to", via == "openinit", via)
+	must("iran", "direct")
+	checkNo("before the domain rule", probe("plain", "tcp", "one.one.one.one:443"))
+	must("domain", "direct", "add", "one.one.one.one")
+	checkYes("a listed domain bypasses the VPN", probe("plain", "tcp", "one.one.one.one:443"))
+	must("domain", "direct", "remove", "one.one.one.one")
+	checkNo("and stops doing so", probe("plain", "tcp", "one.one.one.one:443"))
+	expect("traffic is counted", status().Rx > 0)
+
+	fmt.Println("== app rules: everything except")
+	must("app", "direct", "add", probes["chosen"])
+	checkYes("the chosen program bypasses the VPN", probe("chosen", "tcp", real))
+	checkYes("also with UDP", probe("chosen", "ntp", ntp))
+	checkNo("it does not reach the VPN", probe("chosen", "http", page))
+	checkNo("others stay in the VPN", probe("plain", "tcp", real))
+	checkYes("others reach the page", probe("plain", "http", page))
+	must("app", "direct", "remove", probes["chosen"])
+	checkNo("no exception after removing the rule", probe("chosen", "tcp", real))
+
+	fmt.Println("== app rules: only")
+	must("app", "vpn", "add", probes["chosen"])
+	must("split", "listed")
+	checkYes("the chosen program uses the VPN", probe("chosen", "http", page))
+	checkYes("also with UDP", probe("chosen", "udp", echo))
+	checkNo("it does not leave the VPN", probe("chosen", "tcp", real))
+	checkYes("others go directly", probe("plain", "tcp", real))
+	checkNo("others do not reach the VPN", probe("plain", "http", page))
+	must("split", "all")
+
+	fmt.Println("== proxy mode")
+	must("mode", "proxy")
+	checkYes("other programs go directly", probe("plain", "tcp", real))
+	checkNo("and not through the VPN", probe("plain", "http", page))
+	for _, p := range []string{"socks5h", "http"} {
+		out := run("curl.exe", "-s", "-m", "10", "-x", p+"://127.0.0.1:1080", "http://page.test/")
+		expect(p+" proxy", out == "via vpn", out)
+	}
+	proxyServer := func() string {
+		return ps(`$k = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'; "$($k.ProxyEnable) $($k.ProxyServer)"`)
+	}
+	before := proxyServer()
+	must("system-proxy", "on")
+	expect("the system proxy is set", wait(func() bool { return proxyServer() == "1 127.0.0.1:1080" }, 15*time.Second), proxyServer())
+	must("mode", "tunnel")
+	expect("it is put back when the mode changes", wait(func() bool { return strings.HasPrefix(proxyServer(), "0") }, 15*time.Second), proxyServer(), " before: ", before)
+	must("system-proxy", "off")
+
+	fmt.Println("== kill switch")
+	run("taskkill", "/f", "/im", "openvpn.exe")
+	expect("the loss is noticed", wait(func() bool { return status().Status != "connected" }, 10*time.Second), status().Status)
+	checkNo("nothing leaks meanwhile", probe("plain", "tcp", real))
+	checkNo("not even when bound to the network card", probe("plain", "tcp", real, ip))
+
+	fmt.Println("== disconnect")
+	must("disconnect")
+	checkYes("the internet is back", probe("plain", "tcp", real))
+	checkYes("names resolve again", probe("plain", "tcp", "one.one.one.one:443"))
+	expect("no routes are left", ourRoutes() == "0", ourRoutes())
+	_, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig\{0b9ff1a5-7f0c-4d0e-9d6a-0e11a1700053}`, registry.QUERY_VALUE)
+	expect("no DNS rule is left", err != nil)
+
+	fmt.Println("== window")
+	window()
+
+	fmt.Println("== crash")
+	must("connect", "ci")
+	run("taskkill", "/f", "/im", "openinitd.exe")
+	time.Sleep(time.Second)
+	expect("Windows restarts the service", wait(func() bool { return status().Status == "disconnected" }, 30*time.Second), cli("status"))
+	expect("it cleans up what was left", ourRoutes() == "0", ourRoutes())
+	checkYes("the internet works", probe("plain", "tcp", real))
+
+	if len(failed) > 0 {
+		log := cli("logs")
+		service, _ := os.ReadFile(filepath.Join(os.Getenv("ProgramData"), "openinit", "service.log"))
+		text := fmt.Sprintf("%d checks failed\n%s\n--- log\n%s\n--- service\n%s", len(failed), strings.Join(failed, "\n"), tail(log, 60), tail(string(service), 15))
+		fmt.Println(text)
+		r := strings.NewReplacer("%", "%25", "\r", "", "\n", "%0A")
+		fmt.Println("::error title=Windows end-to-end::" + r.Replace(text))
+		os.Exit(1)
+	}
+	fmt.Println("all checks passed")
+}
+
+func tail(s string, n int) string {
+	l := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.Join(l[max(0, len(l)-n):], "\n")
+}
+
+// window drives the real window through WebView2's debugging port.
+func window() {
+	c := exec.Command(filepath.Join(dir, "openinit-gui.exe"))
+	c.Env = append(os.Environ(), "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 --remote-allow-origins=*")
+	if err := c.Start(); err != nil {
+		expect("the window starts", false, err)
+		return
+	}
+	defer c.Process.Kill()
+	var ws *websocket.Conn
+	ok := wait(func() bool {
+		res, err := http.Get("http://127.0.0.1:9222/json")
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		var l []struct{ Type, WebSocketDebuggerUrl string }
+		body, _ := io.ReadAll(res.Body)
+		json.Unmarshal(body, &l)
+		i := slices.IndexFunc(l, func(t struct{ Type, WebSocketDebuggerUrl string }) bool { return t.Type == "page" })
+		if i < 0 {
+			return false
+		}
+		ws, err = websocket.Dial(l[i].WebSocketDebuggerUrl, "", "http://127.0.0.1")
+		return err == nil
+	}, 40*time.Second)
+	expect("the window opens", ok)
+	if !ok {
+		return
+	}
+	id := 0
+	eval := func(js string) string {
+		id++
+		websocket.JSON.Send(ws, map[string]any{"id": id, "method": "Runtime.evaluate",
+			"params": map[string]any{"expression": js, "awaitPromise": true, "returnByValue": true}})
+		for {
+			var m struct {
+				ID     int
+				Result struct{ Result struct{ Value any } }
+			}
+			ws.SetReadDeadline(time.Now().Add(20 * time.Second))
+			if err := websocket.JSON.Receive(ws, &m); err != nil {
+				return err.Error()
+			}
+			if m.ID == id {
+				return fmt.Sprint(m.Result.Result.Value)
+			}
+		}
+	}
+	text := func() string { return eval("document.body.innerText") }
+	expect("it shows the config", wait(func() bool { return strings.Contains(text(), "Disconnected") && eval("profiles.length") == "1" }, 20*time.Second), text())
+	eval("document.querySelector('.power').click()")
+	expect("its button connects", wait(func() bool { return status().Status == "connected" && strings.Contains(text(), "Connected") }, 30*time.Second), text())
+	checkYes("the VPN works", probe("plain", "http", page))
+	eval("document.querySelectorAll('nav button')[1].click()")
+	expect("the routing page opens", strings.Contains(text(), "Iranian sites"), text())
+	apps := eval("rpc('runningApps').then(l => l.length)")
+	expect("running programs are listed", apps != "0" && len(apps) < 4, apps)
+	qr := eval("rpc('qr', 'net', 'password').then(s => s.slice(0, 22))")
+	expect("a QR code is drawn", qr == "data:image/png;base64,", qr)
+	eval("rpc('Disconnect')")
+	expect("and disconnects", wait(func() bool { return status().Status == "disconnected" }, 15*time.Second))
+	if shot := os.Getenv("SHOT"); shot != "" {
+		ps(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save('` + shot + `')`)
+	}
+}
