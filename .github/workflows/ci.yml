@@ -47,7 +47,7 @@ jobs:
             apt-get update -q >/dev/null; apt-get install -yq --no-install-recommends /dist/*.deb >/dev/null
             openinit version
             cd /usr/share/openinit && python3 -c "from openinit_gui import app"'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: linux, path: dist/*.deb, if-no-files-found: error }
 
   linux-e2e:
@@ -83,11 +83,11 @@ jobs:
       - name: Build the installer
         shell: pwsh
         run: packaging\windows\build.ps1 -Version $env:VERSION
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/*-setup.exe, if-no-files-found: error }
       - name: End-to-end test
         shell: pwsh
         run: test\windows\run.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: windows-screenshot, path: dist/window.png, if-no-files-found: ignore }
