@@ -55,6 +55,8 @@ type Process struct {
 	done   chan struct{}
 	upFile string
 	pick   func(host string) (string, error)
+	queue  []string // commands; the first one waits for its answer
+	serial int
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -192,13 +194,55 @@ func Start(o Options) (*Process, error) {
 
 func (p *Process) Events() <-chan Event { return p.events }
 
+// send queues a command. The next one goes out when openvpn has answered the
+// previous one: on Windows it can overlook a command that arrives while it is
+// still writing an answer.
 func (p *Process) send(line string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.conn != nil {
-		p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		fmt.Fprintf(p.conn, "%s\n", line)
+	if p.conn == nil {
+		return
 	}
+	p.queue = append(p.queue, line)
+	if len(p.queue) == 1 {
+		p.transmit()
+	}
+}
+
+func (p *Process) transmit() {
+	line := p.queue[0]
+	p.serial++
+	n := p.serial
+	p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(p.conn, "%s\n", line)
+	// Never get stuck on an answer that does not come.
+	time.AfterFunc(3*time.Second, func() { p.answered(n) })
+}
+
+// answered moves on to the next command; n is the one it belongs to, 0 for the
+// current one.
+func (p *Process) answered(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.queue) == 0 || (n != 0 && n != p.serial) {
+		return
+	}
+	if p.queue = p.queue[1:]; len(p.queue) > 0 {
+		p.transmit()
+	}
+}
+
+// ends reports whether line is the last one of the answer to the current command.
+func (p *Process) ends(line string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.queue) == 0 || strings.HasPrefix(line, "ERROR:") {
+		return len(p.queue) > 0
+	}
+	if p.queue[0] == "log on all" { // followed by the log so far
+		return line == "END"
+	}
+	return strings.HasPrefix(line, "SUCCESS:")
 }
 
 var (
@@ -210,6 +254,10 @@ func (p *Process) readLoop(conn net.Conn) {
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
+		if p.ends(sc.Text()) {
+			p.answered(0)
+			continue
+		}
 		kind, body, ok := strings.Cut(sc.Text(), ":")
 		if !ok {
 			continue
