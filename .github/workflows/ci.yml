@@ -20,8 +20,8 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: go.mod }
       - name: Format, vet and unit tests
         run: |
@@ -36,8 +36,8 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: go.mod }
       - name: Build the package
         run: packaging/build-deb.sh
@@ -47,15 +47,15 @@ jobs:
             apt-get update -q >/dev/null; apt-get install -yq --no-install-recommends /dist/*.deb >/dev/null
             openinit version
             cd /usr/share/openinit && python3 -c "from openinit_gui import app"'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: linux, path: dist/*.deb, if-no-files-found: error }
 
   linux-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: go.mod }
       - name: Prepare
         run: |
@@ -69,25 +69,27 @@ jobs:
           export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
           test/run.sh tunnel failover ipv6 apps proxy auth hotspot > out.log 2>&1 && ok=1 || ok=
           cat out.log
-          [ "$ok" ] || { echo "::error title=Linux end-to-end::$(grep -E "FAIL|== " out.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+          [ "$ok" ] || { echo "::error title=Linux end-to-end::$(grep -E -A8 "FAIL" out.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
 
   windows:
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with: { go-version-file: go.mod }
       - name: Unit tests
         run: go test ./...
       - name: Build the installer
         shell: pwsh
-        run: packaging\windows\build.ps1 -Version $env:VERSION
-      - uses: actions/upload-artifact@v4
+        run: |
+          try { packaging\windows\build.ps1 -Version $env:VERSION *>&1 | Tee-Object -Variable log }
+          catch { "::error title=Installer::$((($log | Select-Object -Last 25 | Out-String) + $_ + $_.ScriptStackTrace) -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A')"; exit 1 }
+      - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/*-setup.exe, if-no-files-found: error }
       - name: End-to-end test
         shell: pwsh
         run: test\windows\run.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: windows-screenshot, path: dist/window.png, if-no-files-found: ignore }

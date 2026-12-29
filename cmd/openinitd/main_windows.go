@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -82,7 +83,20 @@ func (d *daemon) stop() {
 // and passwords, and ProgramData is readable for everyone by default.
 func stateDir() (string, error) {
 	dir := filepath.Join(os.Getenv("ProgramData"), "openinit")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	private, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return "", err
+	}
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return "", err
+	}
+	err = windows.CreateDirectory(name, &windows.SecurityAttributes{
+		Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: private})
+	if err == nil {
+		return dir, nil
+	}
+	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		return "", err
 	}
 	fi, err := os.Lstat(dir)
@@ -103,10 +117,6 @@ func stateDir() (string, error) {
 	// Someone else could have prepared the directory before we were installed.
 	if !owner.IsWellKnown(windows.WinLocalSystemSid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
 		return "", fmt.Errorf("%s belongs to %s; remove it and try again", dir, owner)
-	}
-	private, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
-	if err != nil {
-		return "", err
 	}
 	dacl, _, err := private.DACL()
 	if err != nil {

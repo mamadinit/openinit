@@ -63,10 +63,12 @@ push "redirect-gateway def1"
 push "dhcp-option DNS 10.8.0.1"
 push "route 10.99.0.0 255.255.0.0"
 script-security 2
-dns-updown disable
-disable-dco
 verb 3
 X
+# Options that older versions do not know.
+for o in disable-dco "dns-updown disable"; do
+	openvpn --help | grep -q -- "--${o% *}" && echo "$o" >>$dir/server.conf
+done
 cat >$dir/client.ovpn <<X
 client
 dev tun
