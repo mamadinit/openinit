@@ -1,0 +1,29 @@
+[Unit]
+Description=openinit VPN service
+Documentation=file:/usr/share/doc/openinit/README.md
+After=network-online.target NetworkManager.service systemd-resolved.service dbus.service
+Wants=network-online.target
+
+[Service]
+Type=dbus
+BusName=org.openinit.Daemon
+ExecStart=/usr/libexec/openinit/openinitd
+ExecStopPost=/usr/libexec/openinit/openinitd cleanup
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=20
+StateDirectory=openinit
+StateDirectoryMode=0700
+RuntimeDirectory=openinit
+RuntimeDirectoryMode=0700
+UMask=0077
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

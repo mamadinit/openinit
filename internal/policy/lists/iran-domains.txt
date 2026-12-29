@@ -1,0 +1,39 @@
+# Iranian sites that do not end in .ir. Subdomains are included.
+# Most Iranian sites are also recognised by IP address, so this list only has
+# to cover popular ones that may sit behind a foreign CDN.
+ir
+xn--mgba3a4f16a
+alibaba.travel
+anten.media
+aparat.com
+arvancloud.com
+bale.ai
+basalam.com
+cafebazaar.cloud
+digikala.com
+digikalapay.com
+eitaa.com
+filimo.com
+gap.im
+idpay.app
+mihanblog.com
+myket.app
+namava.com
+neshan.org
+parsijoo.com
+rubika.app
+shad.app
+sheypoor.com
+snapp.cab
+snapp.express
+snapp.market
+snapp.taxi
+snappfood.com
+sorooshplus.com
+tapsi.cab
+telewebion.com
+torob.com
+varzesh3.com
+virgool.io
+zarinpal.com
+zoomit.com

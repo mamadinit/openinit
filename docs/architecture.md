@@ -1,0 +1,68 @@
+# Architecture
+
+```mermaid
+flowchart LR
+  gtk["gui/<br>GTK window (Linux)"] --> bus
+  win["cmd/openinit-gui<br>WebView2 window (Windows)"] --> bus
+  cli["cmd/openinit<br>command line"] --> bus
+  bus["D-Bus / named pipe"] --> core
+  subgraph service["openinitd, the privileged service"]
+    core["core<br>state machine, settings"] --> ovpn["ovpn<br>config filter, process"]
+    core --> netcfg["netcfg<br>routes, firewall, DNS setup"]
+    core --> dns["dnsfwd<br>DNS forwarder"]
+    core --> proxy["proxy<br>SOCKS5 and HTTP"]
+    core --> apps["apps<br>app rules"]
+    core --> hotspot
+    policy["policy<br>direct or VPN?"] --- dns
+    policy --- proxy
+  end
+  ovpn --> bin["openvpn"]
+```
+
+The packages under `internal/` have the same interface on both systems; files ending in `_linux.go` and `_windows.go` hold what differs.
+
+## Principles
+
+- **openvpn only provides the tunnel.** It runs with `--route-noexec` and never changes routes or DNS. The service reads what the server pushed and decides.
+- **Describe, then converge.** `core` computes a complete `netcfg.Plan` and `netcfg` makes the system match it. Every change of a setting takes the same path as connecting.
+- **Never edit what belongs to the system.** All state lives in objects of our own, so removing them restores the machine. After a crash the service cleans up when it starts.
+- **Fail closed.** Block rules are installed before traffic is redirected and are removed last.
+- **Configs are not trusted.** `ovpn.ParseConfig` keeps an allow-list of options, because the service that runs openvpn is privileged. Clients read key files with the user's own rights and send them inline.
+
+## How a rule becomes routing
+
+Address rules go straight into the routing setup. Domain rules need DNS: all lookups go to `dnsfwd`, which asks the VPN's resolver or the local one depending on the domain, and registers each address in the answer with `netcfg` *before* the program receives it.
+
+### Linux
+
+| Task | Mechanism |
+|---|---|
+| Steering | nftables table `inet openinit` marks packets; `ip rule` sends marked packets to table 51880 |
+| Apps | one cgroup v2 per matched process tree, matched in nftables |
+| DNS | systemd-resolved is pointed at the forwarder; a redirect in nftables covers everything else |
+| Leak guard | a postrouting chain drops VPN traffic that is about to leave through another interface |
+| Our own sockets | carry a mark that exempts them, so nothing loops |
+| Hotspot | an access point through NetworkManager |
+| Access control | polkit action `org.openinit.control`; active local users are allowed |
+
+### Windows
+
+| Task | Mechanism |
+|---|---|
+| Steering | two /1 routes into the tunnel, more specific ones for exemptions |
+| Apps | WinDivert reflects TCP connections of matched programs to a local listener that dials out on the other interface; UDP is relayed the same way |
+| DNS | a name resolution policy (NRPT) for all names points at the forwarder on 127.77.0.53 |
+| Leak guard | a dynamic Windows Filtering Platform session blocks new connections outside the tunnel, except to exempt addresses. Windows removes it if the service dies |
+| Our own sockets | are bound to an interface with `IP_UNICAST_IF` |
+| Hotspot | Mobile Hotspot, with Internet Connection Sharing pointed at the tunnel |
+| Access control | named pipe below `ProtectedPrefix\Administrators`; users at the machine are allowed, the network is not |
+
+## Interface of the service
+
+Methods are the same on D-Bus (`org.openinit.Daemon`) and on the pipe (one JSON object per line). Structures travel as JSON strings. `internal/bus` and `internal/pipe` list all methods. A `Changed` signal, or the `Wait` call on Windows, tells clients to read the state again; it carries no data.
+
+Errors have a stable code such as `auth_failed` or `proxy_port`, which the windows translate.
+
+## Limits of the kill switch
+
+It covers the loss of the VPN. On Linux the rules also survive a crash of the service until systemd restarts it. On Windows they end with the service process, so there is a gap of about two seconds until Windows restarts it, and the service then starts disconnected.
