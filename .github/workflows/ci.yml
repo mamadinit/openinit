@@ -12,7 +12,7 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ !inputs.version }}
 env:
   VERSION: ${{ inputs.version || format('0.0.{0}', github.run_number) }}
 
@@ -87,9 +87,22 @@ jobs:
           catch { "::error title=Installer::$((($log | Select-Object -Last 25 | Out-String) + $_ + $_.ScriptStackTrace) -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A')"; exit 1 }
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/*-setup.exe, if-no-files-found: error }
+      - name: Start a VPN server in WSL
+        shell: pwsh
+        timeout-minutes: 10
+        run: test\windows\run.ps1 server
+      - name: Install
+        shell: pwsh
+        timeout-minutes: 6
+        run: test\windows\run.ps1 install
       - name: End-to-end test
         shell: pwsh
-        run: test\windows\run.ps1
+        timeout-minutes: 10
+        run: test\windows\run.ps1 test
+      - name: Uninstall
+        shell: pwsh
+        timeout-minutes: 3
+        run: test\windows\run.ps1 uninstall
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: windows-screenshot, path: dist/window.png, if-no-files-found: ignore }

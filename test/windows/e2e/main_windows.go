@@ -6,7 +6,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -48,7 +50,11 @@ func expect(what string, ok bool, detail ...any) {
 }
 
 func run(name string, args ...string) string {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, name, args...)
+	c.WaitDelay = time.Second // background children may keep the pipe open
+	out, err := c.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if err != nil && s == "" {
 		s = err.Error()
@@ -59,8 +65,17 @@ func run(name string, args ...string) string {
 func cli(args ...string) string { return run(filepath.Join(dir, "openinit.exe"), args...) }
 
 func must(args ...string) string {
-	out, err := exec.Command(filepath.Join(dir, "openinit.exe"), args...).CombinedOutput()
-	expect("openinit "+strings.Join(args, " "), err == nil, string(out))
+	before := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, filepath.Join(dir, "openinit.exe"), args...)
+	c.WaitDelay = time.Second
+	out, err := c.CombinedOutput()
+	ok := err == nil || errors.Is(err, exec.ErrWaitDelay)
+	expect("openinit "+strings.Join(args, " "), ok, string(out), " ", err, " after ", time.Since(before).Round(time.Second))
+	if !ok && args[0] == "connect" {
+		finish() // nothing else can work
+	}
 	return string(out)
 }
 
@@ -113,6 +128,7 @@ func physicalIP() string {
 }
 
 func main() {
+	time.AfterFunc(8*time.Minute, func() { expect("the test ends in time", false); finish() })
 	config, tool := os.Args[1], os.Args[2]
 	for _, n := range []string{"plain", "chosen"} {
 		data, err := os.ReadFile(tool)
@@ -223,6 +239,11 @@ func main() {
 	expect("it cleans up what was left", ourRoutes() == "0", ourRoutes())
 	checkYes("the internet works", probe("plain", "tcp", real))
 
+	finish()
+}
+
+// finish reports the result and exits.
+func finish() {
 	if len(failed) > 0 {
 		log := cli("logs")
 		service, _ := os.ReadFile(filepath.Join(os.Getenv("ProgramData"), "openinit", "service.log"))
