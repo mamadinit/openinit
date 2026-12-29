@@ -16,6 +16,7 @@ function Fail($Title, $Text) {
 }
 
 $server = "$PWD\dist\server"
+$distro = "Ubuntu-24.04"
 if ($Step -in "all", "server") {
   New-Item -ItemType Directory -Force $server | Out-Null
   Remove-Item "$server\*" -Force
@@ -23,7 +24,6 @@ if ($Step -in "all", "server") {
     [IO.File]::WriteAllText("$server\$f", ((Get-Content "test\windows\$f" -Raw) -replace "`r", ""))
   }
 
-  $distro = "Ubuntu-24.04"
   $out = wsl --install -d $distro --no-launch --web-download 2>&1 | Out-String
   $ready = wsl -d $distro -u root -- sh -c "uname -r && apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq openvpn iptables python3 openssl >/tmp/apt.log 2>&1 && echo READY || tail -n 20 /tmp/apt.log" 2>&1 | Out-String
   if ($ready -notmatch "READY") { Fail "WSL" "$out`n$ready`n$(wsl --list --verbose 2>&1 | Out-String)" }
@@ -58,8 +58,9 @@ if ($Step -in "all", "test") {
   $code = $LASTEXITCODE
   Pop-Location
   if ($code) {
-    Write-Host (Get-Content "$server\out.log" -Tail 40 | Out-String)
-    exit 1
+    $state = wsl -d $distro -u root -- sh -c "ps ax | grep -v grep | grep -E 'openvpn|internet'; ip -br addr; iptables -nvL FORWARD" 2>&1 | Out-String
+    $net = Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength, AddressState | Out-String
+    Fail "Server side" "$(Get-Content "$server\out.log" -Tail 30 | Out-String)`n$(Get-Content "$server\err.log" -Tail 10 | Out-String)`n$state`n$net"
   }
 }
 
