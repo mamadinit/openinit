@@ -60,7 +60,7 @@ jobs:
       - name: Prepare
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq openvpn nftables iptables dnsmasq-base dbus python3-gi curl uidmap >/dev/null
+          sudo apt-get install -yq openvpn nftables iptables dnsmasq-base dbus python3-gi gir1.2-nm-1.0 dnsutils curl uidmap >/dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
       - name: End-to-end test

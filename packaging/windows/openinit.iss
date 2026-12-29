@@ -50,7 +50,7 @@ Root: HKLM; Subkey: "Software\Classes\.ovpn\OpenWithProgids"; ValueType: none; V
 Filename: "{app}\openinit-gui.exe"; Description: "{cm:LaunchProgram,openinit}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "{app}\openinit.exe"; Parameters: "system-proxy off"; Flags: runhidden runasoriginaluser; RunOnceId: "proxy"
+Filename: "{app}\openinit.exe"; Parameters: "system-proxy off"; Flags: runhidden; RunOnceId: "proxy"
 Filename: "{app}\openinitd.exe"; Parameters: "uninstall"; Flags: runhidden; RunOnceId: "service"
 
 [Code]
