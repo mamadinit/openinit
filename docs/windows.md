@@ -1,6 +1,6 @@
 # openinit on Windows
 
-The Windows version is a **beta**. Every change is tested on Windows Server 2025 against a real OpenVPN server: tunnel, rules, proxy, kill switch, crash recovery, the window, install and uninstall. The hotspot needs Wi-Fi hardware and is not part of that test.
+The Windows version is a **beta**. Every change is tested on Windows Server 2025 against a real OpenVPN server: tunnel, rules, proxy, kill switch, crash recovery, the window, install and uninstall. Not covered by that test: the hotspot, which needs Wi-Fi hardware, VPN servers with IPv6, and desktop editions of Windows 10 and 11. [Reports](https://github.com/mamadinit/openinit/issues) about those are especially welcome.
 
 ![The Windows app: home, routing and settings](images/windows.png)
 
@@ -31,6 +31,7 @@ Get-FileHash .\openinit-*-setup.exe
 
 - The hotspot is experimental, and Iranian sites use the VPN while it shares the VPN.
 - App rules see TCP and UDP. Ping and other protocols follow the general rule.
+- With an app rule, the app sees its TCP connection open before the target has answered. If the target refuses, the connection is reset right after.
 - App rules look at the program that opens the connection. Traffic that Windows services make on behalf of an app counts as theirs.
 
 ## Uninstall

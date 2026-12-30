@@ -19,6 +19,7 @@ The first public release.
 ### Before you install
 
 - The Windows installer is not code-signed, so SmartScreen shows a warning. Check the file against `SHA256SUMS`.
+- The Windows version is tested automatically on Windows Server 2025. The hotspot and VPN servers with IPv6 are not tested on Windows yet.
 - The Linux package needs libadwaita 1.7: Debian 13, Ubuntu 25.04 or newer.
 
 ## 1.0.0
