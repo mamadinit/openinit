@@ -34,6 +34,10 @@ func SetSystemDNS(on bool) {
 	exec.Command("resolvectl", "flush-caches").Run()
 }
 
+// TunnelDNS returns the VPN's name servers where openvpn sets them on the
+// adapter. Here it only passes them to the up script.
+func TunnelDNS() []string { return nil }
+
 // SystemDNS reads the resolvers the network handed out.
 func SystemDNS() []string {
 	for _, f := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {

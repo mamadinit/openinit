@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -37,9 +38,18 @@ func main() {
 		c.Write([]byte("hi"))
 	case "ntp":
 		c.Write(append([]byte{0x1b}, make([]byte, 47)...))
-	default: // tcp: the handshake is enough
+	case "tls":
+		// An open connection proves nothing: with app rules openinit accepts it
+		// first and then dials the target.
+		host, _, _ := net.SplitHostPort(os.Args[2])
+		if err := tls.Client(c, &tls.Config{ServerName: host, InsecureSkipVerify: true}).Handshake(); err != nil {
+			fmt.Println("no:", err)
+			return
+		}
 		fmt.Println("yes")
 		return
+	default:
+		os.Exit(2)
 	}
 	b := make([]byte, 512)
 	n, err := c.Read(b)

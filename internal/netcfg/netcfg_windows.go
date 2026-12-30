@@ -684,13 +684,29 @@ func SystemDNS() []string {
 	var l []string
 	for _, fam := range []winipcfg.AddressFamily{windows.AF_INET, windows.AF_INET6} {
 		if g, ok := physical(fam, tun); ok {
-			addrs, _ := g.luid.DNS()
-			for _, a := range addrs {
-				// fec0:: are placeholders Windows invents.
-				if !a.IsLoopback() && !strings.HasPrefix(a.String(), "fec0:") && !slices.Contains(l, a.WithZone("").String()) {
-					l = append(l, a.WithZone("").String())
-				}
-			}
+			l = append(l, adapterDNS(g.luid)...)
+		}
+	}
+	return l // the caller drops duplicates
+}
+
+// TunnelDNS returns the VPN's name servers. openvpn does not pass them to the
+// up script on Windows; it sets them on the adapter before running it.
+func TunnelDNS() []string {
+	tun, _, err := tunnelLUID()
+	if err != nil {
+		return nil
+	}
+	return adapterDNS(tun)
+}
+
+func adapterDNS(luid winipcfg.LUID) []string {
+	var l []string
+	addrs, _ := luid.DNS()
+	for _, a := range addrs {
+		// fec0:: are placeholders Windows invents.
+		if a = a.WithZone(""); !a.IsLoopback() && !strings.HasPrefix(a.String(), "fec0:") {
+			l = append(l, a.String())
 		}
 	}
 	return l

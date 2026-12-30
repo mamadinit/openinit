@@ -29,7 +29,7 @@ const (
 	echo    = "203.0.113.80:9999" // the same, UDP
 	real    = "1.0.0.1:443"       // refused by the VPN server, so reachable only directly
 	ntp     = "216.239.35.0:123"  // the same, UDP
-	iranian = "5.160.0.1"
+	iranian = "217.218.127.127"
 	foreign = "8.8.8.8"
 )
 
@@ -145,7 +145,7 @@ func main() {
 
 	fmt.Println("== before")
 	checkNo("the page is unreachable without the VPN", probe("plain", "http", page))
-	checkYes("the real internet works", probe("plain", "tcp", real))
+	checkYes("the real internet works", probe("plain", "tls", real))
 	checkYes("real UDP works", probe("plain", "ntp", ntp))
 
 	must("import", config, "--name", "ci")
@@ -158,8 +158,8 @@ func main() {
 	must("connect", "ci")
 	checkYes("the page opens through the VPN", probe("plain", "http", page))
 	checkYes("UDP goes through the VPN", probe("plain", "udp", echo))
-	checkNo("a foreign address does not bypass the VPN", probe("plain", "tcp", real))
-	checkNo("binding to the network card does not bypass it", probe("plain", "tcp", real, ip))
+	checkNo("a foreign address does not bypass the VPN", probe("plain", "tls", real))
+	checkNo("binding to the network card does not bypass it", probe("plain", "tls", real, ip))
 	checkYes("names of the VPN resolve", probe("plain", "http", "page.test:80"))
 	via := routeVia(foreign)
 	expect("foreign addresses are routed to the VPN", via == "openinit", via)
@@ -169,36 +169,39 @@ func main() {
 	via = routeVia(iranian)
 	expect("they use the VPN when asked to", via == "openinit", via)
 	must("iran", "direct")
-	checkNo("before the domain rule", probe("plain", "tcp", "one.one.one.one:443"))
+	checkNo("before the domain rule", probe("plain", "tls", "one.one.one.one:443"))
 	must("domain", "direct", "add", "one.one.one.one")
-	checkYes("a listed domain bypasses the VPN", probe("plain", "tcp", "one.one.one.one:443"))
+	checkYes("a listed domain bypasses the VPN", probe("plain", "tls", "one.one.one.one:443"))
+	if len(failed) > 0 {
+		fmt.Println("DNS:", ps("Resolve-DnsName one.one.one.one -Type A -Server 127.77.0.53 2>&1 | Out-String; Get-DnsClientServerAddress -AddressFamily IPv4 | Out-String"))
+	}
 	must("domain", "direct", "remove", "one.one.one.one")
-	checkNo("and stops doing so", probe("plain", "tcp", "one.one.one.one:443"))
+	checkNo("and stops doing so", probe("plain", "tls", "one.one.one.one:443"))
 	expect("traffic is counted", status().Rx > 0)
 
 	fmt.Println("== app rules: everything except")
 	must("app", "direct", "add", probes["chosen"])
-	checkYes("the chosen program bypasses the VPN", probe("chosen", "tcp", real))
+	checkYes("the chosen program bypasses the VPN", probe("chosen", "tls", real))
 	checkYes("also with UDP", probe("chosen", "ntp", ntp))
 	checkNo("it does not reach the VPN", probe("chosen", "http", page))
-	checkNo("others stay in the VPN", probe("plain", "tcp", real))
+	checkNo("others stay in the VPN", probe("plain", "tls", real))
 	checkYes("others reach the page", probe("plain", "http", page))
 	must("app", "direct", "remove", probes["chosen"])
-	checkNo("no exception after removing the rule", probe("chosen", "tcp", real))
+	checkNo("no exception after removing the rule", probe("chosen", "tls", real))
 
 	fmt.Println("== app rules: only")
 	must("app", "vpn", "add", probes["chosen"])
 	must("split", "listed")
 	checkYes("the chosen program uses the VPN", probe("chosen", "http", page))
 	checkYes("also with UDP", probe("chosen", "udp", echo))
-	checkNo("it does not leave the VPN", probe("chosen", "tcp", real))
-	checkYes("others go directly", probe("plain", "tcp", real))
+	checkNo("it does not leave the VPN", probe("chosen", "tls", real))
+	checkYes("others go directly", probe("plain", "tls", real))
 	checkNo("others do not reach the VPN", probe("plain", "http", page))
 	must("split", "all")
 
 	fmt.Println("== proxy mode")
 	must("mode", "proxy")
-	checkYes("other programs go directly", probe("plain", "tcp", real))
+	checkYes("other programs go directly", probe("plain", "tls", real))
 	checkNo("and not through the VPN", probe("plain", "http", page))
 	for _, p := range []string{"socks5h", "http"} {
 		out := run("curl.exe", "-s", "-m", "10", "-x", p+"://127.0.0.1:1080", "http://page.test/")
@@ -217,13 +220,13 @@ func main() {
 	fmt.Println("== kill switch")
 	run("taskkill", "/f", "/im", "openvpn.exe")
 	expect("the loss is noticed", wait(func() bool { return status().Status != "connected" }, 10*time.Second), status().Status)
-	checkNo("nothing leaks meanwhile", probe("plain", "tcp", real))
-	checkNo("not even when bound to the network card", probe("plain", "tcp", real, ip))
+	checkNo("nothing leaks meanwhile", probe("plain", "tls", real))
+	checkNo("not even when bound to the network card", probe("plain", "tls", real, ip))
 
 	fmt.Println("== disconnect")
 	must("disconnect")
-	checkYes("the internet is back", probe("plain", "tcp", real))
-	checkYes("names resolve again", probe("plain", "tcp", "one.one.one.one:443"))
+	checkYes("the internet is back", probe("plain", "tls", real))
+	checkYes("names resolve again", probe("plain", "tls", "one.one.one.one:443"))
 	expect("no routes are left", ourRoutes() == "0", ourRoutes())
 	_, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig\{0b9ff1a5-7f0c-4d0e-9d6a-0e11a1700053}`, registry.QUERY_VALUE)
 	expect("no DNS rule is left", err != nil)
@@ -237,7 +240,7 @@ func main() {
 	time.Sleep(time.Second)
 	expect("Windows restarts the service", wait(func() bool { return status().Status == "disconnected" }, 30*time.Second), cli("status"))
 	expect("it cleans up what was left", ourRoutes() == "0", ourRoutes())
-	checkYes("the internet works", probe("plain", "tcp", real))
+	checkYes("the internet works", probe("plain", "tls", real))
 
 	finish()
 }
@@ -270,6 +273,8 @@ func window() {
 		return
 	}
 	defer c.Process.Kill()
+	gone := make(chan error, 1)
+	go func() { gone <- c.Wait() }()
 	var ws *websocket.Conn
 	ok := wait(func() bool {
 		res, err := http.Get("http://127.0.0.1:9222/json")
@@ -287,7 +292,19 @@ func window() {
 		ws, err = websocket.Dial(l[i].WebSocketDebuggerUrl, "", "http://127.0.0.1")
 		return err == nil
 	}, 40*time.Second)
-	expect("the window opens", ok)
+	why := ""
+	if !ok {
+		select {
+		case err := <-gone:
+			why = fmt.Sprintln("it exited:", err)
+		default:
+		}
+		why += ps(`Get-Process openinit-gui, msedgewebview2 -ErrorAction SilentlyContinue | Format-Table Id, SessionId, ProcessName, MainWindowTitle | Out-String
+Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 1 -ExpandProperty CommandLine
+Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty pv
+Get-NetTCPConnection -LocalPort 9222 -ErrorAction SilentlyContinue | Out-String`)
+	}
+	expect("the window opens", ok, why)
 	if !ok {
 		return
 	}

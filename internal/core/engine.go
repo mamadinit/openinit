@@ -676,6 +676,9 @@ func (s *session) readEnv(env map[string]string) {
 	for _, k := range keys {
 		addDNS(env[k])
 	}
+	for _, a := range netcfg.TunnelDNS() {
+		addDNS(a)
+	}
 	add := func(p netip.Prefix, viaNet bool) {
 		p = p.Masked()
 		switch {
