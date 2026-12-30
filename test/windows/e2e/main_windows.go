@@ -267,7 +267,13 @@ func tail(s string, n int) string {
 // window drives the real window through WebView2's debugging port.
 func window() {
 	c := exec.Command(filepath.Join(dir, "openinit-gui.exe"))
-	c.Env = append(os.Environ(), "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 --remote-allow-origins=*")
+	// WebView2 ignores its environment variable in elevated programs; the policy works.
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`, registry.SET_VALUE)
+	if err == nil {
+		err = k.SetStringValue("openinit-gui.exe", "--remote-debugging-port=9222 --remote-allow-origins=*")
+		defer k.DeleteValue("openinit-gui.exe")
+	}
+	expect("the debugging port can be set", err == nil, err)
 	if err := c.Start(); err != nil {
 		expect("the window starts", false, err)
 		return
