@@ -28,14 +28,6 @@ if ($Step -in "all", "server") {
   $ready = wsl -d $distro -u root -- sh -c "uname -r && apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq openvpn iptables python3 openssl >/tmp/apt.log 2>&1 && echo READY || tail -n 20 /tmp/apt.log" 2>&1 | Out-String
   if ($ready -notmatch "READY") { Fail "WSL" "$out`n$ready`n$(wsl --list --verbose 2>&1 | Out-String)" }
   Write-Host $ready
-  $inside = (wsl -d $distro -u root -- wslpath -a ($server -replace "\\", "/") | Out-String).Trim()
-  $proc = Start-Process wsl -ArgumentList "-d", $distro, "-u", "root", "--", "bash", "$inside/server.sh", $inside `
-    -RedirectStandardOutput "$server\out.log" -RedirectStandardError "$server\err.log" -PassThru -WindowStyle Hidden
-  for ($i = 0; $i -lt 60 -and -not (Test-Path "$server\client.ovpn"); $i++) { Start-Sleep 1 }
-  Start-Sleep 3
-  if ($proc.HasExited -or -not (Test-Path "$server\client.ovpn")) {
-    Fail "Test server" "$(Get-Content "$server\out.log" -Raw)`n$(Get-Content "$server\err.log" -Raw)"
-  }
 }
 
 if ($Step -in "all", "install") {
@@ -49,6 +41,16 @@ if ($Step -in "all", "install") {
 }
 
 if ($Step -in "all", "test") {
+  # Started here because CI ends everything a step leaves running.
+  $inside = (wsl -d $distro -u root -- wslpath -a ($server -replace "\\", "/") | Out-String).Trim()
+  $proc = Start-Process wsl -ArgumentList "-d", $distro, "-u", "root", "--", "bash", "$inside/server.sh", $inside `
+    -RedirectStandardOutput "$server\out.log" -RedirectStandardError "$server\err.log" -PassThru -WindowStyle Hidden
+  for ($i = 0; $i -lt 60 -and -not (Test-Path "$server\client.ovpn"); $i++) { Start-Sleep 1 }
+  Start-Sleep 3
+  if ($proc.HasExited -or -not (Test-Path "$server\client.ovpn")) {
+    Fail "Test server" "$(Get-Content "$server\out.log" -Raw)`n$(Get-Content "$server\err.log" -Raw)"
+  }
+
   go build -o dist\probe.exe ./test/windows/probe
   go build -o dist\e2e.exe ./test/windows/e2e
   if ($LASTEXITCODE) { Fail "Build" "the test program does not compile" }

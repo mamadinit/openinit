@@ -87,7 +87,7 @@ jobs:
           catch { "::error title=Installer::$((($log | Select-Object -Last 25 | Out-String) + $_ + $_.ScriptStackTrace) -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A')"; exit 1 }
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/*-setup.exe, if-no-files-found: error }
-      - name: Start a VPN server in WSL
+      - name: Prepare WSL for the VPN server
         shell: pwsh
         timeout-minutes: 10
         run: test\windows\run.ps1 server
