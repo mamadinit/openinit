@@ -19,6 +19,10 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 - The window's close button hides the window on Windows and minimizes it on Linux. To close openinit, use *Settings → Exit openinit*.
 
+### Fixed
+
+- Linux: the package now asks for `python3-gi-cairo`. Without it the ring around the button and the traffic graph stayed empty.
+
 ### Security
 
 - A device that uses the proxy over the network cannot reach programs that only listen on this computer.

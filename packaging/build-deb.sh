@@ -41,7 +41,7 @@ Homepage: https://github.com/mamadinit/openinit
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: openvpn (>= 2.5), nftables, iproute2, dbus, polkitd | policykit-1, python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0 (>= 4.12), gir1.2-adw-1 (>= 1.7)
+Depends: openvpn (>= 2.5), nftables, iproute2, dbus, polkitd | policykit-1, python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-4.0 (>= 4.12), gir1.2-adw-1 (>= 1.7)
 Recommends: network-manager, iw, iptables, dnsmasq-base, qrencode, fonts-noto-core
 Description: OpenVPN and V2Ray client with split tunneling, proxy mode and hotspot
  Connects with .ovpn files, V2Ray links and subscriptions. Traffic can be split by app, domain and country,

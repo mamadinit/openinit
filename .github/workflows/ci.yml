@@ -82,7 +82,7 @@ jobs:
       - name: Prepare
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq openvpn nftables iptables dnsmasq-base dbus python3-gi gir1.2-nm-1.0 gir1.2-gtk-4.0 gir1.2-adw-1 qrencode xvfb xauth dnsutils curl uidmap >/dev/null
+          sudo apt-get install -yq openvpn nftables iptables dnsmasq-base dbus python3-gi python3-gi-cairo gsettings-desktop-schemas gir1.2-nm-1.0 gir1.2-gtk-4.0 gir1.2-adw-1 qrencode xvfb xauth dnsutils curl uidmap >/dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo loginctl enable-linger "$USER"
       - name: Use the window

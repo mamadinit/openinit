@@ -14,7 +14,7 @@ packaging/build-deb.sh          # dist/openinit_VERSION_ARCH.deb
 
 `packaging/fetch.sh` downloads the V2Ray core once, checks its hash and keeps it in `dist/cache`.
 
-At run time it needs `openvpn`, `nftables`, `iproute2`, polkit, and for the window Python 3.10+, PyGObject, GTK 4.12+ and libadwaita 1.7+. On distributions without `.deb`, the `put` lines of that script show where each file goes.
+At run time it needs `openvpn`, `nftables`, `iproute2`, polkit, and for the window Python 3.10+, PyGObject with Cairo, GTK 4.12+ and libadwaita 1.7+. On distributions without `.deb`, the `put` lines of that script show where each file goes.
 
 **Windows installer** (on Windows, needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 

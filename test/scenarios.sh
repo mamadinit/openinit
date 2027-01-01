@@ -416,7 +416,7 @@ v2ray-manual)
 		connect $p >/dev/null
 		is "$p" "$VPN $DIRECT" "$(get http://foreign.com) $(get http://site.ir)"
 	done
-	is "cannot be changed while in use" busy "$(busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 SaveProxyServer sss "$(openinit list | awk '$2 == "http" {print $NF}')" http '{"type":"http","server":"a","port":1}' 2>&1 | grep -q 'disconnect before' && echo busy)"
+	is "cannot be changed while in use" busy "$(busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 SaveProxyServer sss "$(openinit list | awk '$1 == "*" {print $NF}')" http '{"type":"http","server":"a","port":1}' 2>&1 | grep -q 'disconnect before' && echo busy)"
 	for a in "ftp 1.2.3.4:1" "http 1.2.3.4" "http 1.2.3.4:99999"; do
 		is "refused: $a" 1 "$(openinit add-proxy $a >/dev/null 2>&1; echo $?)"
 	done
