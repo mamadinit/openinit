@@ -1,6 +1,8 @@
 """Behind the test server: a web page, a UDP echo and a name server for *.test."""
 import http.server
 import socket
+import ssl
+import sys
 import threading
 
 
@@ -12,6 +14,16 @@ class Page(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+if len(sys.argv) > 1:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(sys.argv[1])
+    context.set_alpn_protocols(["h2", "http/1.1"])
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Page)
+    site.socket = context.wrap_socket(site.socket, server_side=True, do_handshake_on_connect=False)
+    site.handle_error = lambda *_: None
+    site.serve_forever()
 
 
 def udp(addr, answer):

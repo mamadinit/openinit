@@ -78,21 +78,10 @@ func Device() string {
 func Physical(servers []netip.Addr) string {
 	tun, _, _ := tunnelLUID()
 	for _, a := range servers {
-		if !a.Is4() || !a.IsPrivate() {
-			continue
-		}
-		rows, _ := winipcfg.GetIPForwardTable2(windows.AF_INET)
-		bits, name := 1, ""
-		for i := range rows {
-			r := &rows[i]
-			if p := r.DestinationPrefix.Prefix(); r.InterfaceLUID != tun && r.Metric != directMetric && p.Bits() > bits && p.Contains(a) {
-				if iface, err := r.InterfaceLUID.Interface(); err == nil {
-					bits, name = p.Bits(), iface.Alias()
-				}
+		if r := local(a, tun); r != nil {
+			if i, err := r.InterfaceLUID.Interface(); err == nil {
+				return i.Alias()
 			}
-		}
-		if name != "" {
-			return name
 		}
 	}
 	g, ok := physical(windows.AF_INET, tun)
@@ -111,6 +100,33 @@ func Physical(servers []netip.Addr) string {
 // ---- interfaces ----
 
 var errMissing = errors.New("the openinit network adapter is missing")
+
+// local returns the system's own route to a private address, if there is one
+// besides the default route.
+func local(a netip.Addr, tun winipcfg.LUID) (best *winipcfg.MibIPforwardRow2) {
+	if !a.Is4() || !a.IsPrivate() {
+		return nil
+	}
+	rows, _ := winipcfg.GetIPForwardTable2(windows.AF_INET)
+	bits := 1
+	for i := range rows {
+		r := &rows[i]
+		if p := r.DestinationPrefix.Prefix(); r.InterfaceLUID != tun && r.Metric != directMetric && p.Bits() > bits && p.Contains(a) {
+			best, bits = r, p.Bits()
+		}
+	}
+	return best
+}
+
+func init() {
+	mark.Local = func(a netip.Addr) uint32 {
+		tun, _, _ := tunnelLUID()
+		if r := local(a, tun); r != nil {
+			return r.InterfaceIndex
+		}
+		return 0
+	}
+}
 
 func tunnelLUID() (winipcfg.LUID, uint32, error) { return adapter(Device()) }
 

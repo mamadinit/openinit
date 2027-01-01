@@ -68,7 +68,7 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR=/run/user/$(id -u)
           export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-          test/run.sh tunnel failover ipv6 apps proxy auth hotspot v2ray v2ray-links v2ray-hotspot > out.log 2>&1 && ok=1 || ok=
+          test/run.sh tunnel failover ipv6 apps proxy auth hotspot v2ray v2ray-links v2ray-hotspot v2ray-long > out.log 2>&1 && ok=1 || ok=
           cat out.log
           [ "$ok" ] || { echo "::error title=Linux end-to-end::$(grep -E -A8 "FAIL" out.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
 

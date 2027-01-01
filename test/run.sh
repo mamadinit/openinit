@@ -20,7 +20,7 @@ pki() {
 }
 (pki) >"$work/pki.log" 2>&1 || { cat "$work/pki.log"; exit 1; }
 
-[ $# -gt 0 ] || set -- tunnel failover resolved ipv6 apps proxy auth hotspot v2ray v2ray-links v2ray-hotspot
+[ $# -gt 0 ] || set -- tunnel failover resolved ipv6 apps proxy auth hotspot v2ray v2ray-links v2ray-hotspot v2ray-long
 case "$*" in *v2ray*)
 	# The V2Ray core and a real Xray server to test it against.
 	export OPENINIT_CORE=${OPENINIT_CORE:-$("$here/../packaging/fetch.sh" mihomo)} XRAY=${XRAY:-$("$here/../packaging/fetch.sh" xray)}

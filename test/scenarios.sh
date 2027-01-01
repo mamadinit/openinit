@@ -370,6 +370,17 @@ v2ray-links)
 		is "refused: $l" 1 "$(openinit add "$l" >/dev/null 2>&1; echo $?)"
 	done
 	;;
+v2ray-long)
+	# Public lists are long and mostly dead.
+	{ for i in $(seq 400); do [ $i = 200 ] && sed -n '1p;4p' $dir/links.txt; echo "vless://b831381d-6324-4d53-ad4f-8cda48b30811@198.51.100.$((i % 250 + 2)):443?type=tcp#Dead$i"; done; } >$dir/sub.txt
+	is "a list of 402: added" 'added "سرورهای من" (402 servers)' "$(openinit sub add http://panel.com/sub/secret)"; t=$SECONDS
+	connect "سرورهای من" >/dev/null
+	is "a list of 402: connects soon" yes "$([ $((SECONDS - t)) -le 8 ] && echo yes)"
+	openinit test "سرورهای من" >$dir/test
+	is "and all are tested" "2 400" "$(grep -c ' ms$' $dir/test) $(grep -c 'no answer' $dir/test)"
+	openinit disconnect
+	clean "disconnect"
+	;;
 v2ray)
 	is "subscription: added" 'added "سرورهای من" (6 servers)' "$(openinit sub add http://panel.com/sub/secret)"
 	is "a server link is not a subscription" 1 "$(openinit sub add "$(head -1 $dir/links.txt)" >/dev/null 2>&1; echo $?)"

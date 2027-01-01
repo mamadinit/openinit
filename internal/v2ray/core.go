@@ -14,9 +14,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"openinit/internal/ovpn"
@@ -35,6 +37,9 @@ const (
 	Gateway = "198.18.0.2"
 )
 
+// stagger is the time between two servers when many are tried at once.
+const stagger = 12 * time.Millisecond
+
 // TestURLs answer with an empty page. A server works if one is reachable through it.
 var TestURLs = []string{"http://www.gstatic.com/generate_204", "http://cp.cloudflare.com/generate_204"}
 
@@ -47,7 +52,8 @@ type Options struct {
 	Mark      int    // Linux
 	Interface string // Windows
 	Source    Source
-	Server    string // Auto or a name
+	Server    string   // Auto or a name
+	Prefer    []string // servers to try first
 
 	single []string // links that get a list each, see Check
 }
@@ -74,7 +80,9 @@ type Process struct {
 
 	mu     sync.Mutex
 	server string
-	auto   bool // the core chooses
+	auto   bool   // the core chooses
+	last   string // the server that worked last
+	giveUp func() // ends the search for a server
 	lists  []list
 }
 
@@ -194,9 +202,11 @@ func (o Options) config(lists []list, control map[string]any) ([]byte, error) {
 		"profile":         map[string]any{"store-selected": false, "store-fake-ip": false},
 		"proxy-providers": providers,
 		"proxy-groups": []any{
-			map[string]any{"name": autoGroup, "type": "url-test", "use": names, "url": TestURLs[0], "interval": 180, "tolerance": 50, "timeout": 5000},
+			map[string]any{"name": autoGroup, "type": "url-test", "use": names, "url": TestURLs[0], "interval": 300, "tolerance": 50, "timeout": 5000},
 			map[string]any{"name": mainGroup, "type": "select", "use": names, "proxies": []string{autoGroup}},
 		},
+		// Loaded after all servers, so it tells when those are complete.
+		"rule-providers": map[string]any{"ready": map[string]any{"type": "file", "behavior": "domain", "format": "text", "path": "ready.list"}},
 		// Which traffic gets here is decided by openinit.
 		"rules": []string{"MATCH," + mainGroup},
 		"dns": map[string]any{"enable": true, "ipv6": true, "enhanced-mode": "normal", "use-system-hosts": true,
@@ -254,7 +264,8 @@ func Start(o Options) (*Process, error) {
 		return nil, err
 	}
 	file := filepath.Join(o.Dir, "config.yaml")
-	if err := errors.Join(writeLists(o.Dir, p.lists), os.WriteFile(file, cfg, 0o600)); err != nil {
+	if err := errors.Join(writeLists(o.Dir, p.lists), os.WriteFile(filepath.Join(o.Dir, "ready.list"), []byte("ready.invalid\n"), 0o600),
+		os.WriteFile(file, cfg, 0o600)); err != nil {
 		return nil, err
 	}
 	p.cmd = exec.Command(o.Binary, "-d", o.Dir, "-f", file)
@@ -379,9 +390,12 @@ func (p *Process) call(ctx context.Context, method, path string, body, out any) 
 func (p *Process) ready() error {
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); {
 		ctx, cancel := context.WithTimeout(p.ctx, 2*time.Second)
-		err := p.call(ctx, "GET", "/version", nil, nil)
+		var rules struct {
+			Providers map[string]struct{ RuleCount int }
+		}
+		err := p.call(ctx, "GET", "/providers/rules", nil, &rules)
 		cancel()
-		if err == nil && (p.opts.Dev == "" || deviceExists(p.opts.Dev)) {
+		if err == nil && rules.Providers["ready"].RuleCount > 0 && (p.opts.Dev == "" || deviceExists(p.opts.Dev)) {
 			return nil
 		}
 		select {
@@ -443,27 +457,38 @@ func (p *Process) Test(ctx context.Context) ([]Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	slots := make(chan struct{}, 40) // gentle on slow lines, where too many at once would all look bad
-	var wg sync.WaitGroup
-	for i := range servers {
-		wg.Add(1)
-		go func(s *Server) {
-			defer wg.Done()
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			s.Delay = -1
-			if _, d := p.best(ctx, variants[s.Name]); d > 0 {
-				s.Delay = d
-			}
-		}(&servers[i])
+	for _, u := range TestURLs {
+		slots := make(chan struct{}, 64) // gentle on slow lines, where too many at once would all look bad
+		var wg sync.WaitGroup
+		var answered atomic.Bool
+		for i := range servers {
+			wg.Add(1)
+			go func(s *Server) {
+				defer wg.Done()
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				if ctx.Err() != nil {
+					return // no time left; that says nothing about the server
+				}
+				if _, d := p.best(ctx, variants[s.Name], u); d > 0 {
+					s.Delay = d
+					answered.Store(true)
+				} else if ctx.Err() == nil {
+					s.Delay = -1
+				}
+			}(&servers[i])
+		}
+		wg.Wait()
+		if answered.Load() || ctx.Err() != nil {
+			break // otherwise it may be the page that cannot be reached
+		}
 	}
-	wg.Wait()
 	return servers, ctx.Err()
 }
 
 // best tries all variants of a server and returns the one that works.
-func (p *Process) best(ctx context.Context, l []member) (member, int) {
-	for _, u := range TestURLs {
+func (p *Process) best(ctx context.Context, l []member, urls ...string) (member, int) {
+	for _, u := range urls {
 		ch := make([]chan int, len(l))
 		for i, m := range l {
 			ch[i] = make(chan int, 1)
@@ -531,50 +556,79 @@ func (p *Process) SetInterface(name string) {
 
 // pick points the core at a server that works and returns its name.
 func (p *Process) pick() (string, bool) {
+	ctx, cancel := context.WithCancel(p.ctx)
+	defer cancel()
 	p.mu.Lock()
 	want := p.server
-	p.auto = false
+	p.auto, p.giveUp = false, cancel
 	p.mu.Unlock()
-	ctx, cancel := context.WithTimeout(p.ctx, 12*time.Second)
-	defer cancel()
-	_, variants, err := p.members(ctx)
+	servers, variants, err := p.members(ctx)
 	if err != nil {
 		return "", false
 	}
+	defer time.AfterFunc(12*time.Second+2*stagger*time.Duration(len(servers)), cancel).Stop()
 	var target member
 	if want == Auto {
-		target = p.first(ctx, variants)
+		target = p.first(ctx, servers, variants)
 	} else {
-		target, _ = p.best(ctx, variants[want])
+		target, _ = p.best(ctx, variants[want], TestURLs...)
 	}
 	if target.name == "" || p.use(ctx, target.name) != nil {
 		return want, false
 	}
+	name := strings.TrimSuffix(target.name, oldSuffix)
+	p.mu.Lock()
+	p.last = name
+	p.mu.Unlock()
 	if want == Auto {
 		go p.settle()
 	}
-	return strings.TrimSuffix(target.name, oldSuffix), true
+	return name, true
 }
 
 func (p *Process) use(ctx context.Context, name string) error {
 	return p.call(ctx, "PUT", "/proxies/"+mainGroup, map[string]any{"name": name}, nil)
 }
 
-// first returns whichever server answers first.
-func (p *Process) first(ctx context.Context, variants map[string][]member) member {
+// first returns whichever server answers first. Public lists are long and
+// mostly dead, so nobody waits for anybody: one more starts every few
+// milliseconds, those that worked before at the beginning.
+func (p *Process) first(ctx context.Context, servers []Server, variants map[string][]member) member {
+	p.mu.Lock()
+	prefer := append([]string{p.last}, p.opts.Prefer...)
+	p.mu.Unlock()
+	rank := func(s Server) int {
+		if i := slices.Index(prefer, s.Name); i >= 0 {
+			return i
+		}
+		return len(prefer)
+	}
+	slices.SortStableFunc(servers, func(a, b Server) int { return rank(a) - rank(b) })
+	for _, u := range TestURLs {
+		if m := p.race(ctx, servers, variants, u); m.name != "" {
+			return m
+		}
+	}
+	return member{}
+}
+
+func (p *Process) race(ctx context.Context, servers []Server, variants map[string][]member, u string) member {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	ch := make(chan member, len(variants))
-	slots := make(chan struct{}, 60)
-	for _, l := range variants {
-		go func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			m, _ := p.best(ctx, l)
-			ch <- m
-		}()
-	}
-	for range variants {
+	ch := make(chan member, len(servers))
+	go func() {
+		for _, s := range servers {
+			go func() {
+				m, _ := p.best(ctx, variants[s.Name], u)
+				ch <- m
+			}()
+			select {
+			case <-ctx.Done():
+			case <-time.After(stagger):
+			}
+		}
+	}()
+	for range servers {
 		if m := <-ch; m.name != "" {
 			return m
 		}
@@ -585,11 +639,14 @@ func (p *Process) first(ctx context.Context, variants map[string][]member) membe
 // settle measures all servers and leaves the choice to the core, which then
 // keeps comparing them.
 func (p *Process) settle() {
-	ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(p.ctx, 90*time.Second)
 	defer cancel()
-	if p.call(ctx, "GET", "/group/"+autoGroup+"/delay?timeout=5000&url="+url.QueryEscape(TestURLs[0]), nil, nil) != nil {
+	l, _ := p.Test(ctx)
+	if !slices.ContainsFunc(l, func(s Server) bool { return s.Delay > 0 }) || p.ctx.Err() != nil {
 		return // the first answer has to do
 	}
+	ctx, cancel = context.WithTimeout(p.ctx, 5*time.Second)
+	defer cancel()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.server == Auto && p.use(ctx, autoGroup) == nil {
@@ -711,6 +768,11 @@ func (p *Process) Restart() {
 	select {
 	case p.poke <- struct{}{}:
 	default:
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.giveUp != nil {
+		p.giveUp() // a search that still runs is out of date
 	}
 }
 

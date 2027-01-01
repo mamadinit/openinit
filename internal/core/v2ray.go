@@ -55,6 +55,15 @@ func (e *Engine) startV2Ray(s *session) error {
 		return err
 	}
 	o.Dev, o.Server = netcfg.CoreDev, s.profile.Selected
+	e.mu.Lock()
+	delays := e.delays[s.profile.ID]
+	for name, d := range delays {
+		if d > 0 {
+			o.Prefer = append(o.Prefer, name)
+		}
+	}
+	slices.SortFunc(o.Prefer, func(a, b string) int { return delays[a] - delays[b] })
+	e.mu.Unlock()
 	p, err := v2ray.Start(o)
 	if err == nil {
 		s.proc = p
@@ -460,10 +469,10 @@ func (e *Engine) TestServers(id string) ([]v2ray.Server, error) {
 			return err
 		}
 		defer c.Stop()
-		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 		defer cancel()
 		if out, err = c.Test(ctx); errors.Is(err, context.DeadlineExceeded) {
-			err = nil // what has no answer by now counts as not answering
+			err = nil // a very long list; the rest stays untested
 		}
 		return err
 	})

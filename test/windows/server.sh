@@ -19,6 +19,9 @@ ip link add net0 type dummy; ip addr add 203.0.113.80/32 dev net0; ip addr add 2
 sysctl -qw net.ipv4.ip_forward=1
 iptables -I FORWARD -i tun+ -p tcp -j REJECT --reject-with tcp-reset
 iptables -I FORWARD -i tun+ ! -p tcp -j DROP
+# The pages that openinit tests servers with. The real ones would be reached
+# through Windows, and there through the VPN that is being tested.
+echo "203.0.113.80 www.gstatic.com cp.cloudflare.com" >>/etc/hosts
 python3 "$dir/internet.py" &
 
 {
@@ -29,7 +32,7 @@ python3 "$dir/internet.py" &
 # V2Ray servers with the same limits, and a subscription that lists some of them.
 xray=$(bash "$dir/packaging/fetch.sh" xray)
 python3 "$dir/v2ray.py" "$xray" "$work" "$ip" only:203.0.113.0/24
-openssl s_server -accept 127.0.0.1:8443 -cert site.pem -www -quiet >/dev/null 2>&1 & # what Reality hides behind
+python3 "$dir/internet.py" site.pem & # what Reality hides behind
 "$xray" run -c xray.json &
 mkdir web; sed -n '1p;4p;12p' links.txt >web/list
 python3 -m http.server 8088 --bind "$ip" --directory web &
