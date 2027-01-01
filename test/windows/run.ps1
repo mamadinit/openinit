@@ -19,15 +19,20 @@ $server = "$PWD\dist\server"
 $distro = "Ubuntu-24.04"
 if ($Step -in "all", "server") {
   New-Item -ItemType Directory -Force $server | Out-Null
-  Remove-Item "$server\*" -Force
-  foreach ($f in "server.sh", "internet.py") {  # git may have changed the line ends
-    [IO.File]::WriteAllText("$server\$f", ((Get-Content "test\windows\$f" -Raw) -replace "`r", ""))
+  Remove-Item "$server\*" -Recurse -Force
+  New-Item -ItemType Directory -Force "$server\packaging" | Out-Null
+  $files = @{ "server.sh" = "test\windows\server.sh"; "internet.py" = "test\windows\internet.py"; "v2ray.py" = "test\v2ray.py"; "packaging\fetch.sh" = "packaging\fetch.sh" }
+  foreach ($f in $files.Keys) {  # git may have changed the line ends
+    [IO.File]::WriteAllText("$server\$f", ((Get-Content $files[$f] -Raw) -replace "`r", ""))
   }
 
   $out = wsl --install -d $distro --no-launch --web-download 2>&1 | Out-String
-  $ready = wsl -d $distro -u root -- sh -c "uname -r && apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq openvpn iptables python3 openssl >/tmp/apt.log 2>&1 && echo READY || tail -n 20 /tmp/apt.log" 2>&1 | Out-String
+  $ready = wsl -d $distro -u root -- sh -c "uname -r && apt-get update -q >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -yq openvpn iptables python3 openssl curl >/tmp/apt.log 2>&1 && echo READY || tail -n 20 /tmp/apt.log" 2>&1 | Out-String
   if ($ready -notmatch "READY") { Fail "WSL" "$out`n$ready`n$(wsl --list --verbose 2>&1 | Out-String)" }
   Write-Host $ready
+  $inside = (wsl -d $distro -u root -- wslpath -a ($server -replace "\\", "/") | Out-String).Trim()
+  $xray = wsl -d $distro -u root -- bash "$inside/packaging/fetch.sh" xray 2>&1 | Out-String
+  if ($LASTEXITCODE) { Fail "Xray" $xray }
 }
 
 if ($Step -in "all", "install") {
@@ -60,7 +65,7 @@ if ($Step -in "all", "test") {
   $code = $LASTEXITCODE
   Pop-Location
   if ($code) {
-    $state = wsl -d $distro -u root -- sh -c "ps ax | grep -v grep | grep -E 'openvpn|internet'; ip -br addr; iptables -nvL FORWARD" 2>&1 | Out-String
+    $state = wsl -d $distro -u root -- sh -c "ps ax | grep -v grep | grep -E 'openvpn|internet|xray'; ip -br addr; iptables -nvL FORWARD" 2>&1 | Out-String
     $net = Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength, AddressState | Out-String
     Fail "Server side" "$(Get-Content "$server\out.log" -Tail 30 | Out-String)`n$(Get-Content "$server\err.log" -Tail 10 | Out-String)`n$state`n$net"
   }

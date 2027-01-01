@@ -1,6 +1,6 @@
 # openinit on Windows
 
-The Windows version is a **beta**. Every change is tested on Windows Server 2025 against a real OpenVPN server: tunnel, rules, proxy, kill switch, crash recovery, the window, install and uninstall. Not covered by that test: the hotspot, which needs Wi-Fi hardware, VPN servers with IPv6, and desktop editions of Windows 10 and 11. [Reports](https://github.com/mamadinit/openinit/issues) about those are especially welcome.
+The Windows version is a **beta**. Every change is tested on Windows Server 2025 against real OpenVPN and Xray servers: tunnel, rules, proxy, kill switch, crash recovery, the window, install and uninstall. Not covered by that test: the hotspot, which needs Wi-Fi hardware, VPN servers with IPv6, and desktop editions of Windows 10 and 11. [Reports](https://github.com/mamadinit/openinit/issues) about those are especially welcome.
 
 ![The Windows app: home, routing and settings](images/windows.png)
 
@@ -9,9 +9,10 @@ The Windows version is a **beta**. Every change is tested on Windows Server 2025
 | | |
 |---|---|
 | `C:\Program Files\openinit` | the programs, added to `PATH` |
-| Service **openinit** (`openinitd`) | runs `openvpn` and sets up the network |
+| Service **openinit** (`openinitd`) | runs `openvpn` or `mihomo` and sets up the network |
 | [OpenVPN](https://openvpn.net/community/) 2.7 | the official package, only if it or its TAP driver is missing |
 | Network adapter **openinit** | a TAP adapter of its own |
+| [mihomo](https://github.com/MetaCubeX/mihomo) 1.19.36 | connects to V2Ray servers. Its adapter **openinit-v2ray** exists only while connected |
 | [WinDivert](https://reqrypt.org/windivert.html) 2.2.2 | loaded only while a rule for an app is active |
 | `C:\ProgramData\openinit` | your configs and settings, readable by administrators only |
 
@@ -24,6 +25,8 @@ The window needs the Microsoft Edge WebView2 Runtime. Windows 11 has it and so d
 ```powershell
 Get-FileHash .\openinit-*-setup.exe
 ```
+
+**Antivirus and mihomo.** Some scanners distrust every proxy program. The file is the unmodified one from the mihomo project; `packaging/windows/build.ps1` has its address and hash.
 
 **Antivirus and WinDivert.** Windows cannot route single programs by itself, so openinit uses WinDivert to redirect their packets. The driver is open source and signed, but malware has used it too, so some scanners report it as a "hacktool", and some games' anti-cheat systems refuse to run next to it. Without app rules it is never loaded.
 

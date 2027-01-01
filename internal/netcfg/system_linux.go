@@ -99,6 +99,13 @@ func Prepare(string) error          { return nil }
 func AddServers([]netip.Addr) error { return nil }
 func Watch(func())                  {}
 
+// SetDevice and Physical matter on Windows only.
+func SetDevice(string)             {}
+func Physical([]netip.Addr) string { return "" }
+
+// CoreDev is the device of the V2Ray core.
+const CoreDev = Dev
+
 // Cleanup removes leftovers of a daemon that did not exit cleanly.
 func Cleanup() {
 	Clear()

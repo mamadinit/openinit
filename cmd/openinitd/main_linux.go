@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/godbus/dbus/v5"
@@ -63,6 +64,7 @@ func main() {
 		StateDir:   env("OPENINIT_STATE_DIR", "/var/lib/openinit"),
 		RunDir:     env("OPENINIT_RUN_DIR", "/run/openinit"),
 		OpenVPN:    openvpn,
+		V2Ray:      env("OPENINIT_CORE", filepath.Join(filepath.Dir(self), "mihomo")),
 		Hook:       self,
 		CgroupRoot: "/sys/fs/cgroup",
 		CgroupBase: env("OPENINIT_CGROUP", "openinit"),

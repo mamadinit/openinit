@@ -30,12 +30,12 @@ var sharingScript string
 const icsAddress = "192.168.137.1" // fixed by Windows
 
 type access struct {
-	dev string // tunnel adapter
+	dev func() string // tunnel adapter in use
 	vpn bool
 }
 
 // Start turns on Windows' Mobile Hotspot. dev is the tunnel adapter.
-func Start(dev string, o Options) (Hotspot, error) {
+func Start(dev func() string, o Options) (Hotspot, error) {
 	if err := Validate(o); err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (h *access) Share(vpn bool) error {
 	if vpn == h.vpn {
 		return nil
 	}
-	in := map[string]string{"private": h.Interface(), "public": h.dev, "enable": "yes"}
+	in := map[string]string{"private": h.Interface(), "public": h.dev(), "enable": "yes"}
 	if !vpn {
 		in["enable"] = "no"
 	}

@@ -1,5 +1,5 @@
 #!/bin/bash
-# The far side of the Windows test, run as root inside WSL: an OpenVPN server
+# The far side of the Windows test, run as root inside WSL: an OpenVPN and an Xray server
 # with a small private "internet" behind it. Everything else is refused, so a
 # connection to a real address works only if it does not use the VPN.
 # usage: server.sh DIR    (writes DIR/client.ovpn, then stays in the foreground)
@@ -25,6 +25,17 @@ python3 "$dir/internet.py" &
 	printf 'client\ndev tun\nproto udp\nremote %s 1194\nnobind\nremote-cert-tls server\nverb 3\n' "$ip"
 	for f in ca:ca.crt cert:client.crt key:client.key; do echo "<${f%%:*}>"; cat "${f#*:}"; echo "</${f%%:*}>"; done
 } >client.ovpn
+
+# V2Ray servers with the same limits, and a subscription that lists some of them.
+xray=$(bash "$dir/packaging/fetch.sh" xray)
+python3 "$dir/v2ray.py" "$xray" "$work" "$ip" only:203.0.113.0/24
+openssl s_server -accept 127.0.0.1:8443 -cert site.pem -www -quiet >/dev/null 2>&1 & # what Reality hides behind
+"$xray" run -c xray.json &
+mkdir web; sed -n '1p;4p;12p' links.txt >web/list
+python3 -m http.server 8088 --bind "$ip" --directory web &
+cp links.txt "$dir/links.txt"; echo "http://$ip:8088/list" >"$dir/sub.url"
+
+# Last, because the test waits for this file.
 cp client.ovpn "$dir/client.ovpn.tmp"; mv "$dir/client.ovpn.tmp" "$dir/client.ovpn"
 
 exec openvpn --dev tun --topology subnet --server 10.8.0.0 255.255.255.0 --proto udp --port 1194 --ca ca.crt --cert server.crt --key server.key \

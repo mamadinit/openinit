@@ -12,6 +12,8 @@ You need the Go version named in `go.mod`.
 packaging/build-deb.sh          # dist/openinit_VERSION_ARCH.deb
 ```
 
+`packaging/fetch.sh` downloads the V2Ray core once, checks its hash and keeps it in `dist/cache`.
+
 At run time it needs `openvpn`, `nftables`, `iproute2`, polkit, and for the window Python 3.10+, PyGObject, GTK 4.12+ and libadwaita 1.7+. On distributions without `.deb`, the `put` lines of that script show where each file goes.
 
 **Windows installer** (on Windows, needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
@@ -27,10 +29,10 @@ go test ./...                   # unit tests
 GOOS=windows go vet -unsafeptr=false ./...
 test/run.sh                     # everything end to end, on Linux
 test/run.sh tunnel apps         # selected scenarios
-SHOTS=/tmp/shots test/run.sh gui
+SHOTS=/tmp/shots test/run.sh gui v2ray-gui
 ```
 
-`test/run.sh` builds a small internet with a real OpenVPN server inside network namespaces. It needs no root and does not touch your network. Besides the tools above it uses `openssl`, `curl` and `dnsmasq`. `DEBUG=1` prints the logs.
+`test/run.sh` builds a small internet with real OpenVPN and [Xray](https://github.com/XTLS/Xray-core) servers inside network namespaces. It needs no root and does not touch your network. Besides the tools above it uses `openssl`, `curl` and `dnsmasq`. `DEBUG=1` prints the logs.
 
 `test/windows/run.ps1` does the same on Windows, with the server in WSL 2. It installs openinit and changes the network, so run it on a throw-away machine, or let CI do it.
 

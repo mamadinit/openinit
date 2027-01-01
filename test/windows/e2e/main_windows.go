@@ -80,8 +80,8 @@ func must(args ...string) string {
 }
 
 func status() (s struct {
-	Status, Error, Last_problem string
-	Rx                          uint64
+	Status, Server, Error, Last_problem string
+	Rx                                  uint64
 }) {
 	json.Unmarshal([]byte(cli("status", "--json")), &s)
 	return
@@ -128,7 +128,7 @@ func physicalIP() string {
 }
 
 func main() {
-	time.AfterFunc(8*time.Minute, func() { expect("the test ends in time", false); finish() })
+	time.AfterFunc(13*time.Minute, func() { expect("the test ends in time", false); finish() })
 	config, tool := os.Args[1], os.Args[2]
 	for _, n := range []string{"plain", "chosen"} {
 		data, err := os.ReadFile(tool)
@@ -242,7 +242,87 @@ func main() {
 	expect("it cleans up what was left", ourRoutes() == "0", ourRoutes())
 	checkYes("the internet works", probe("plain", "tls", real))
 
+	v2ray(filepath.Dir(config), ip)
 	finish()
+}
+
+func running(program string) bool {
+	return strings.Contains(run("tasklist", "/fi", "imagename eq "+program), program)
+}
+
+// v2ray repeats what matters with V2Ray servers, where another program and
+// another network adapter carry the tunnel.
+func v2ray(dir, ip string) {
+	fmt.Println("== V2Ray")
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		expect("read "+name, err == nil, err)
+		return strings.TrimSpace(string(b))
+	}
+	links := strings.Split(read("links.txt"), "\n")
+	must("sub", "add", read("sub.url"), "--name", "servers")
+	must("add", links[len(links)-2], "--name", "single")
+	tested := cli("test", "servers")
+	expect("all servers of the subscription answer", strings.Count(tested, " ms") == 3, tested)
+	checkYes("testing them changes nothing", probe("plain", "tls", real))
+	must("set", "vpn_dns", `["203.0.113.53"]`)
+	must("connect", "servers")
+	checkYes("the page opens through the VPN", probe("plain", "http", page))
+	checkYes("UDP goes through the VPN", probe("plain", "udp", echo))
+	checkNo("a foreign address does not bypass the VPN", probe("plain", "tls", real))
+	checkNo("binding to the network card does not bypass it", probe("plain", "tls", real, ip))
+	checkYes("names resolve through the VPN", probe("plain", "http", "page.test:80"))
+	via := routeVia(foreign)
+	expect("foreign addresses are routed to the VPN", via == "openinit-v2ray", via)
+	via = routeVia(iranian)
+	expect("Iranian addresses are routed directly", via != "openinit-v2ray" && via != "", via)
+	must("domain", "direct", "add", "one.one.one.one")
+	checkYes("a listed domain bypasses the VPN", probe("plain", "tls", "one.one.one.one:443"))
+	must("domain", "direct", "remove", "one.one.one.one")
+
+	must("use", "servers", "Shadowsocks")
+	expect("another server while connected", wait(func() bool { s := status(); return s.Status == "connected" && s.Server == "Shadowsocks" }, 20*time.Second), status())
+	checkYes("it works", probe("plain", "http", page))
+	must("sub", "update")
+	expect("still connected after an update", wait(func() bool { return status().Status == "connected" }, 20*time.Second), status())
+
+	must("app", "direct", "add", probes["chosen"])
+	checkYes("the chosen program bypasses the VPN", probe("chosen", "tls", real))
+	checkNo("others stay in the VPN", probe("plain", "tls", real))
+	must("split", "listed") // the program is on the other list as well since the test before
+	must("app", "vpn", "add", probes["chosen"])
+	checkYes("only chosen: it uses the VPN", probe("chosen", "http", page))
+	checkYes("only chosen: others go directly", probe("plain", "tls", real))
+	must("split", "all")
+	must("app", "direct", "remove", probes["chosen"])
+
+	must("mode", "proxy")
+	checkYes("proxy mode: other programs go directly", probe("plain", "tls", real))
+	out := run("curl.exe", "-s", "-m", "10", "-x", "socks5h://127.0.0.1:1080", "http://page.test/")
+	expect("proxy mode: the proxy uses the VPN", out == "via vpn", out)
+	must("mode", "tunnel")
+
+	must("connect", "single")
+	checkYes("a single server works", probe("plain", "http", page))
+	run("taskkill", "/f", "/im", "mihomo.exe")
+	expect("the loss is noticed", wait(func() bool { return status().Status == "blocked" }, 10*time.Second), status())
+	checkNo("nothing leaks meanwhile", probe("plain", "tls", real))
+	checkNo("not even when bound to the network card", probe("plain", "tls", real, ip))
+	must("connect", "single")
+	checkYes("it works again", probe("plain", "http", page))
+	run("taskkill", "/f", "/im", "openinitd.exe")
+	expect("the core ends with the service", wait(func() bool { return !running("mihomo.exe") }, 10*time.Second))
+	expect("Windows restarts the service", wait(func() bool { return status().Status == "disconnected" }, 30*time.Second), cli("status"))
+	must("connect", "single")
+	must("disconnect")
+	checkYes("the internet is back", probe("plain", "tls", "one.one.one.one:443"))
+	expect("no routes are left", ourRoutes() == "0", ourRoutes())
+	expect("the core is gone", !running("mihomo.exe"))
+	// The OpenVPN side has to work after it, too: the adapter changes back.
+	must("set", "vpn_dns", "[]")
+	must("connect", "ci")
+	checkYes("OpenVPN still works", probe("plain", "http", "page.test:80"))
+	must("disconnect")
 }
 
 // finish reports the result and exits.

@@ -61,8 +61,13 @@ const ERRORS = {
   config: "This config file is not valid.",
   hotspot: "The hotspot did not start.",
   apps: "The app rules could not be applied.",
+  v2ray: "The connection to the server failed.",
+  is_subscription: "This is the address of a subscription. Add it as a subscription.",
+  is_server: "This is the link of a single server. Add it as a single server.",
+  bad_link: "This link cannot be used.",
+  bad_subscription: "This address does not lead to a list of servers.",
 };
-const DETAIL = new Set(["openvpn", "network", "config", "hotspot", "denied", "apps"]);
+const DETAIL = new Set(["openvpn", "network", "config", "hotspot", "denied", "apps", "v2ray", "bad_link", "bad_subscription", "download"]);
 const STEPS = {
   RESOLVE: "Finding the server", WAIT: "Waiting for the server", AUTH: "Signing in", TCP_CONNECT: "Reaching the server",
   GET_CONFIG: "Getting settings", ASSIGN_IP: "Getting an address", ADD_ROUTES: "Setting up routes", RECONNECTING: "Trying again",
@@ -168,6 +173,7 @@ async function reload() {
     if (e.code !== "not_running") showError(e);
   }
   render();
+  if (refreshServers && state) refreshServers();
   askLogin();
 }
 async function loadHotspot() {
@@ -222,10 +228,10 @@ function home() {
     reconnecting: [_("Reconnecting…"), _("VPN traffic is paused until the connection is back"), "busy", _("Disconnect")],
     disconnecting: [_("Disconnecting…"), "", "busy", _("Please wait")],
     blocked: [_("The VPN stopped"), _("Traffic stays blocked so that nothing leaks. Press the button to open the internet again."), "blocked", _("Open the internet")],
-  }[s] || [_("Disconnected"), profiles.length ? _("Press the button to connect") : _("Add an .ovpn file to begin"), "off", _("Connect")];
+  }[s] || [_("Disconnected"), profiles.length ? _("Press the button to connect") : _("Add a config to begin"), "off", _("Connect")];
   if (s === "disconnected" && state.error_code) [title, detail] = [_("Could not connect"), explain(state.error_code, state.error)];
   if (s === "connected") {
-    detail = `${_("Server {}", iso(state.server))}  •  ${_("Address {}", iso(state.ip))}`;
+    detail = _("Server {}", iso(state.server)) + (state.ip ? `  •  ${_("Address {}", iso(state.ip))}` : "");
     if (state.other_vpn) detail += "\n" + _("Another VPN ({}) is active too. “Direct” traffic goes through it.", iso(state.other_vpn));
   }
   const problem = s === "connecting" || s === "reconnecting" ? state.last_problem : "";
@@ -248,8 +254,11 @@ function home() {
     s === "connected" || s === "reconnecting" ? h("div.card.traffic", { id: "traffic" }) : null,
     group("", "", card(
       profiles.length
-        ? choice(_("Config"), "", profiles.map((p) => [p.id, p.name]), chosen.id, (id) => active(s) && s !== "blocked" ? call("Connect", id) : patch({ last_profile: id }))
-        : h("button.row", { onclick: pickConfigs }, icon("plus"), text(_("Add a config file"))),
+        ? h("div.row", {}, h("label.t", { htmlFor: "config" }, _("Config")), h("select", { id: "config", onchange: (e) => active(s) && s !== "blocked" ? call("Connect", e.target.value) : patch({ last_profile: e.target.value }) },
+          profiles.map((p) => h("option", { value: p.id, selected: p === chosen }, p.name))), iconButton("plus", _("Add a config"), addAny))
+        : h("button.row", { onclick: addAny }, icon("plus"), text(_("Add a config"))),
+      chosen && chosen.kind === "subscription" ? h("button.row", { onclick: () => showServers(chosen.id) },
+        text(_("Server"), iso(chosen.selected) || _("The fastest, chosen automatically")), icon("next", "flip")) : null,
       h("div.row", {}, text(_("Mode"), proxy ? _("Only programs that are set to use the proxy") : _("All traffic of this computer")),
         h("div.seg", { role: "group" }, [["tunnel", _("Tunnel")], ["proxy", _("Proxy")]].map(([v, t]) =>
           h("button", { "aria-pressed": String(settings.mode === v), onclick: () => patch({ mode: v }) }, t)))),
@@ -264,7 +273,7 @@ function home() {
 function press(profile) {
   if (state.status === "disconnecting") return;
   if (active(state.status)) call("Disconnect");
-  else if (!profile) pickConfigs();
+  else if (!profile) addAny();
   else call("Connect", profile.id);
 }
 async function pickConfigs() {
@@ -274,8 +283,112 @@ function imported(results) {
   for (const r of results || []) {
     if (r.error) { showError({ code: "config", msg: r.error }); continue; }
     if (state && state.status === "disconnected") patch({ last_profile: r.profile.id });
-    toast(r.warnings.length ? _("Unsafe options in the file were ignored") : _("“{}” added", r.profile.name));
+    toast(r.warnings.length ? _("Unsafe options in the file were ignored") : r.added > 1 ? _("{} servers added", num(r.added)) : _("“{}” added", r.profile.name));
   }
+}
+
+// ---- V2Ray servers ----
+async function addAny() {
+  const go = (f) => () => { $("#dialog").close(""); setTimeout(f); };
+  const row = (i, title, sub, f) => h("button.row", { type: "button", onclick: go(f) }, icon(i), text(title, sub), icon("next", "flip"));
+  await dialog(_("Add a config"), card(
+    row("list", _("Subscription"), _("The address of a list of V2Ray servers"), () => addLinks(true)),
+    row("link", _("Single server"), _("One or more links, such as vless:// or vmess://"), () => addLinks(false)),
+    row("file", _("File"), _("An .ovpn file, a Clash file or a file with links"), pickConfigs)), [["", _("Cancel")]]);
+}
+// Stays open until it worked, so that nothing has to be typed twice.
+async function addLinks(subscription) {
+  const input = subscription ? h("input.field.ltr", { type: "text", placeholder: "https://", spellcheck: false, autocomplete: "off" })
+    : h("textarea.field.ltr", { rows: 5, placeholder: "vless://…", spellcheck: false });
+  const name = h("input.field", { type: "text", dir: "auto", maxLength: 60 });
+  const problem = h("p.warn", { role: "alert" });
+  const title = subscription ? _("Add a subscription") : _("Add a single server");
+  await dialog(title, h("div", { style: "display:grid;gap:12px" },
+    h("label", {}, subscription ? _("Subscription address") : _("Server links, one per line"), input),
+    h("label", {}, _("Name (optional)"), name), problem), [["", _("Cancel")], ["add", _("Add"), "main"]], { onopen: (d) => {
+    input.focus();
+    d.querySelector("form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const button = d.querySelector(".btn.main");
+      if (!input.value.trim() || button.disabled) return;
+      button.disabled = true;
+      button.textContent = subscription ? _("Downloading…") : _("Checking…");
+      problem.textContent = "";
+      try {
+        const r = await rpc(subscription ? "AddSubscription" : "AddServers", input.value.trim(), name.value.trim());
+        const l = subscription ? [r] : r;
+        if (state && state.status === "disconnected") patch({ last_profile: l[0].id });
+        if (d.contains(button)) d.close("");
+        toast(l.length > 1 ? _("{} servers added", num(l.length)) : _("“{}” added", l[0].name));
+      } catch (x) {
+        problem.textContent = explain(x.code, x.msg);
+        button.disabled = false;
+        button.textContent = _("Add");
+      }
+    });
+  } });
+}
+function describe(p) {
+  const s = p.servers || [];
+  if (p.kind === "server") return [s[0] && s[0].type, iso(p.server), s[0] && delay(s[0])].filter(Boolean).join("  •  ");
+  if (p.kind !== "subscription") return iso(p.server);
+  const l = [_("{} servers", num(s.length))];
+  if (p.total) l.push(_("{} of {} used", size(p.used || 0), size(p.total)));
+  if (p.expires) {
+    const days = Math.ceil((p.expires - Date.now() / 1000) / 86400);
+    l.push(days > 0 ? _("{} days left", num(days)) : _("expired"));
+  }
+  return l.join("  •  ");
+}
+const delay = (s) => s.delay > 0 ? _("{} ms", num(s.delay)) : s.delay < 0 ? _("no answer") : "";
+// Answering servers first, the fastest on top; the order of the list otherwise.
+const ranked = (l) => l.map((s, i) => [s.delay > 0 ? s.delay : s.delay < 0 ? 2e6 : 1e6, i, s]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+let refreshServers = null;
+async function showServers(id) {
+  const list = h("div.list", {}), info = h("div.dim", {});
+  const search = h("input.field", { type: "search", placeholder: _("Search"), "aria-label": _("Search"), oninput: () => fill(), onkeydown: (e) => { if (e.key === "Enter") e.preventDefault(); } });
+  const busy = async (e, label, f) => {
+    const b = e.target, old = b.textContent;
+    b.disabled = true;
+    b.textContent = label;
+    await f();
+    b.disabled = false;
+    b.textContent = old;
+  };
+  const fill = () => {
+    const p = profiles.find((x) => x.id === id);
+    if (!p) return $("#dialog").close("");
+    const now = state && state.status === "connected" && state.profile_id === id ? state.server : "";
+    const q = search.value.toLowerCase(), all = p.servers || [];
+    const pick = (name) => call("SelectServer", id, name).then(reload);
+    const row = (name, title, sub, s) => h("button.row", { type: "button", "aria-pressed": String(p.selected === name), onclick: () => pick(name) },
+      h("span.radio", {}), text(title, sub), s ? h("span.delay" + (s.delay > 0 ? s.delay < 400 ? ".good" : "" : ".dim"), {}, delay(s)) : null);
+    search.hidden = all.length < 9;
+    info.textContent = describe(p);
+    const top = list.scrollTop;
+    list.replaceChildren(row("", _("The fastest"), !p.selected && now ? _("Now: {}", iso(now)) : _("Chosen automatically"), null),
+      ...ranked(all.filter((s) => s.name.toLowerCase().includes(q))).map((s) => row(s.name, iso(s.name), s.type, s)));
+    list.scrollTop = top;
+  };
+  const p = profiles.find((x) => x.id === id);
+  refreshServers = fill;
+  fill();
+  const actions = h("div.tools", {},
+    h("button.btn", { type: "button", onclick: (e) => busy(e, _("Testing…"), async () => { await call("TestServers", id); await reload(); }) }, _("Test the speed")),
+    p.online ? h("button.btn", { type: "button", onclick: (e) => busy(e, _("Downloading…"), () => updateList(id)) }, _("Update the list")) : null);
+  await dialog(p.name, h("div", { style: "display:grid;gap:10px" }, info, actions, search, list), [["", _("Close"), "main"]]);
+  refreshServers = null;
+}
+async function updateList(id) {
+  const p = await call("UpdateSubscription", id);
+  if (p) toast(_("List updated, {} servers", num(p.servers.length)));
+  await reload();
+}
+async function testServer(p, button) {
+  button.disabled = true;
+  const l = await call("TestServers", p.id);
+  button.disabled = false;
+  if (l) toast(l[0] && l[0].delay > 0 ? _("{} answers in {} ms", p.name, num(l[0].delay)) : _("{} does not answer", p.name));
 }
 window._imported = imported;
 
@@ -396,11 +509,20 @@ function hotspot() {
 function settingsPage() {
   const current = active(state.status) ? state.profile_id : "";
   const dns = (key, title) => entry(title, settings[key].join(" "), (v) => patch({ [key]: v.replaceAll(",", " ").split(/\s+/).filter(Boolean) }), { placeholder: _("Automatic") });
+  const list = (kind, title, desc, none, label, add) => {
+    const l = profiles.filter((p) => p.kind === kind);
+    return group(title, desc, card(l.length ? l.map((p) => h("div.row", {},
+      icon(p.id === current ? "check" : "shield"),
+      kind === "subscription" ? h("button.t.open", { title: _("Show the servers"), onclick: () => showServers(p.id) }, p.name, h("small", {}, describe(p))) : text(p.name, describe(p)),
+      p.online ? iconButton("refresh", _("Update the list"), async (e) => { const b = e.currentTarget; b.disabled = true; await updateList(p.id); b.disabled = false; }) : null,
+      kind === "server" ? iconButton("speed", _("Test the speed"), (e) => testServer(p, e.currentTarget)) : null,
+      iconButton("edit", _("Edit"), () => editProfile(p)), iconButton("trash", _("Delete"), () => deleteProfile(p)))) : empty(none)),
+      iconButton("plus", label, add));
+  };
   return [
-    group(_("Configs"), _("Drop an .ovpn file here or add one"), card(profiles.length ? profiles.map((p) => h("div.row", {},
-      icon(p.id === current ? "check" : "shield"), text(p.name, iso(p.server)),
-      iconButton("edit", _("Edit"), () => editProfile(p)), iconButton("trash", _("Delete"), () => deleteProfile(p)))) : empty(_("No configs yet"))),
-      iconButton("plus", _("Add a file"), pickConfigs)),
+    list("subscription", _("Subscriptions"), _("Lists of V2Ray servers that stay up to date"), _("No subscriptions yet"), _("Add a subscription"), () => addLinks(true)),
+    list("server", _("Single servers"), _("V2Ray links: vless, vmess, trojan, ss, hysteria2, tuic"), _("No single servers yet"), _("Add a single server"), () => addLinks(false)),
+    list("openvpn", "OpenVPN", _("Drop an .ovpn file here or add one"), _("No configs yet"), _("Add a file"), pickConfigs),
     group(_("Connection"), "", card(
       toggle(_("Connect automatically"), _("Use the last config when the computer starts"), settings.auto_connect, (v) => patch({ auto_connect: v })),
       toggle(_("Kill switch"), _("If the VPN stops unexpectedly, keep foreign traffic blocked so your real address does not leak"), settings.kill_switch, (v) => patch({ kill_switch: v })),
@@ -430,7 +552,7 @@ async function editProfile(p) {
   if (p.need_auth && pass.value) await call("SetCredentials", p.id, user.value, pass.value);
 }
 async function deleteProfile(p) {
-  const r = await dialog(_("Delete this config?"), h("p", {}, _("“{}” and its keys are removed from openinit. Your original file stays.", p.name)),
+  const r = await dialog(_("Delete this config?"), h("p", {}, p.kind === "openvpn" ? _("“{}” and its keys are removed from openinit. Your original file stays.", p.name) : _("“{}” is removed from openinit.", p.name)),
     [["", _("Cancel")], ["delete", _("Delete"), "bad"]]);
   if (r === "delete") call("DeleteProfile", p.id);
 }

@@ -22,13 +22,22 @@ import (
 	"openinit/internal/version"
 )
 
-const usage = `openinit - OpenVPN client
+const usage = `openinit - OpenVPN and V2Ray client
 
 Profiles
-  openinit import FILE [--name NAME] [--json]   add an .ovpn file
+  openinit import FILE [--name NAME] [--json]   add an .ovpn, Clash or link file
+  openinit add LINK... [--name NAME]            add single V2Ray servers (vless, vmess, trojan, ss,
+                                                hysteria2, tuic, ...); "-" reads the links from input
+  openinit sub add URL [--name NAME]            add a subscription
+  openinit sub update [PROFILE]                 download its servers again (default: all)
   openinit list                                 list profiles
   openinit rename PROFILE NAME
   openinit remove PROFILE
+
+Servers of a subscription
+  openinit servers [PROFILE]                    list them
+  openinit test [PROFILE]                       measure how fast they answer
+  openinit use [PROFILE] SERVER|auto            choose one, or always the fastest
 
 Connection
   openinit connect [PROFILE]                    connect (default: last profile)
@@ -128,6 +137,8 @@ func run(args []string) error {
 	switch cmd {
 	case "import":
 		return c.importFile(args)
+	case "add", "sub", "servers", "test", "use":
+		return c.v2ray(cmd, args)
 	case "list":
 		return c.list()
 	case "rename", "remove":
@@ -231,7 +242,10 @@ func (c cli) importFile(args []string) error {
 	for _, w := range res.Warnings {
 		fmt.Fprintln(os.Stderr, "note:", w)
 	}
-	fmt.Printf("added %q (%s)\n", res.Profile.Name, res.Profile.Server)
+	added(res.Profile)
+	if res.Added > 1 {
+		fmt.Printf("and %d more\n", res.Added-1)
+	}
 	return nil
 }
 
@@ -250,7 +264,14 @@ func (c cli) list() error {
 		if p.ID == st.ProfileID && st.Status == core.Connected {
 			mark = "*"
 		}
-		fmt.Fprintf(w, "%s %s\t%s\t%s\n", mark, p.Name, p.Server, p.ID)
+		kind := "openvpn"
+		switch p.Kind {
+		case core.KindServer:
+			kind = strings.ToLower(p.Servers[0].Type)
+		case core.KindSubscription:
+			kind = fmt.Sprintf("subscription, %d servers", len(p.Servers))
+		}
+		fmt.Fprintf(w, "%s %s\t%s\t%s\t%s\n", mark, p.Name, kind, p.Server, p.ID)
 	}
 	return w.Flush()
 }
@@ -349,7 +370,11 @@ func (c cli) connect(name string) error {
 			if s.OtherVPN != "" {
 				fmt.Fprintf(os.Stderr, "note: another VPN (%s) is active; \"direct\" traffic will use it\n", s.OtherVPN)
 			}
-			fmt.Printf("connected to %s, address %s\n", s.ProfileName, s.IP)
+			if s.IP != "" {
+				fmt.Printf("connected to %s, address %s\n", s.ProfileName, s.IP)
+			} else {
+				fmt.Printf("connected to %s, server %s\n", s.ProfileName, s.Server)
+			}
 			if s.Mode == core.ModeProxy {
 				fmt.Printf("SOCKS5 and HTTP proxy: 127.0.0.1:%d\n", s.ProxyPort)
 			}
@@ -444,7 +469,9 @@ func (c cli) status(asJSON bool) error {
 	}
 	if s.Status == core.Connected {
 		row("server", s.Server)
-		row("address", strings.TrimSpace(s.IP+" "+s.IP6))
+		if s.IP != "" {
+			row("address", strings.TrimSpace(s.IP+" "+s.IP6))
+		}
 		row("since", time.Unix(s.Since, 0).Format("2006-01-02 15:04:05"))
 		row("traffic", size(s.Rx)+" down, "+size(s.Tx)+" up")
 	}

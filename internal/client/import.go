@@ -8,11 +8,13 @@ import (
 
 	"openinit/internal/core"
 	"openinit/internal/ovpn"
+	"openinit/internal/v2ray"
 )
 
 type Imported struct {
 	Profile  core.Profile `json:"profile"`
 	Warnings []string     `json:"warnings"`
+	Added    int          `json:"added"`
 }
 
 // ImportFile adds a config file. Keys next to it are read here, with the
@@ -40,7 +42,26 @@ func (c Client) ImportText(name, text string) (Imported, error) {
 	})
 }
 
+// AddServers adds every V2Ray share link in text as a profile of its own.
+func (c Client) AddServers(text, name string) ([]core.Profile, error) {
+	var l []core.Profile
+	return l, c.JSON("AddServers", &l, text, name)
+}
+
+// AddSubscription adds a list of servers by its address.
+func (c Client) AddSubscription(address, name string) (core.Profile, error) {
+	var p core.Profile
+	return p, c.JSON("AddSubscription", &p, address, name)
+}
+
 func (c Client) importText(name, text string, read func(string) ([]byte, error)) (Imported, error) {
+	if _, err := v2ray.Parse(text); err == nil { // share links or a Clash file
+		l, err := c.AddServers(text, name)
+		if err != nil {
+			return Imported{}, err
+		}
+		return Imported{Profile: l[0], Warnings: []string{}, Added: len(l)}, nil
+	}
 	cfg, err := ovpn.ParseConfig(text, read)
 	if err != nil {
 		return Imported{}, err
@@ -49,6 +70,7 @@ func (c Client) importText(name, text string, read func(string) ([]byte, error))
 	if err := c.JSON("ImportProfile", &res, name, cfg.Text, cfg.Username, cfg.Password); err != nil {
 		return Imported{}, err
 	}
+	res.Added = 1
 	res.Warnings = append(append([]string{}, cfg.Warnings...), res.Warnings...)
 	return res, nil
 }

@@ -180,6 +180,30 @@ func (s *Service) call(r Request) (any, error) {
 		}
 		p, warnings, err := s.E.Import(name, config, user, pass)
 		return doc(map[string]any{"profile": p, "warnings": append([]string{}, warnings...)}, err)
+	case "AddServers", "AddSubscription":
+		text, name := str(0), str(1)
+		if bad != nil {
+			return nil, bad
+		}
+		if r.Method == "AddServers" {
+			return doc(s.E.AddServers(text, name))
+		}
+		return doc(s.E.AddSubscription(text, name))
+	case "UpdateSubscription":
+		id := str(0)
+		if bad != nil {
+			return nil, bad
+		}
+		return doc(s.E.UpdateSubscription(id))
+	case "TestServers":
+		id := str(0)
+		if bad != nil {
+			return nil, bad
+		}
+		return doc(s.E.TestServers(id))
+	case "SelectServer":
+		id, name := str(0), str(1)
+		return do(func() error { return s.E.SelectServer(id, name) })
 	case "DeleteProfile":
 		id := str(0)
 		return do(func() error { return s.E.DeleteProfile(id) })

@@ -6,6 +6,7 @@ import time
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from .client import STEPS, explain
+from .dialogs import describe
 from .i18n import _, ltr, num, size
 from .widgets import ListGroup, PowerButton, Sparkline, icon_button
 
@@ -75,10 +76,15 @@ class HomePage(Page):
         g = self.group()
         self.profile = Adw.ComboRow(title=_("Config"))
         self.profile.connect("notify::selected", self.pick)
+        self.profile.add_suffix(icon_button("list-add-symbolic", _("Add a config"), win.add_any))
         g.add(self.profile)
-        self.add_profile = Adw.ButtonRow(title=_("Add a config file"), start_icon_name="list-add-symbolic")
+        self.server = Adw.ActionRow(title=_("Server"), activatable=True)
+        self.server.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.server.connect("activated", lambda *_: win.show_servers(self.chosen["id"]))
+        g.add(self.server)
+        self.add_profile = Adw.ButtonRow(title=_("Add a config"), start_icon_name="list-add-symbolic")
         self.add_profile.add_css_class("suggested-action")
-        self.add_profile.connect("activated", lambda *_: win.choose_file())
+        self.add_profile.connect("activated", lambda *_: win.add_any())
         g.add(self.add_profile)
 
         mode_row = Adw.ActionRow(title=_("Mode"))
@@ -115,7 +121,7 @@ class HomePage(Page):
         if self.win.state.get("status") in ACTIVE:
             self.win.call("Disconnect")
         elif not self.ids:
-            self.win.choose_file()
+            self.win.add_any()
         else:
             self.win.connect_profile(self.ids[max(0, self.profile.get_selected())])
 
@@ -148,6 +154,11 @@ class HomePage(Page):
             self.profile.set_selected(ids.index(want))
         self.profile.set_visible(bool(ids))
         self.add_profile.set_visible(not ids)
+        self.chosen = next((p for p in profiles if p["id"] == want), profiles[0] if profiles else None)
+        listed_servers = bool(self.chosen) and self.chosen["kind"] == "subscription"
+        self.server.set_visible(listed_servers)
+        if listed_servers:
+            self.server.set_subtitle(ltr(GLib.markup_escape_text(self.chosen["selected"])) or _("The fastest, chosen automatically"))
 
         proxy = se.get("mode") == "proxy"
         self.mode.set_active_name(se.get("mode", "tunnel"))
@@ -164,11 +175,13 @@ class HomePage(Page):
             "reconnecting": (_("Reconnecting…"), _("VPN traffic is paused until the connection is back"), "busy", _("Disconnect")),
             "disconnecting": (_("Disconnecting…"), "", "busy", _("Please wait")),
             "blocked": (_("The VPN stopped"), _("Traffic stays blocked so that nothing leaks. Press the button to open the internet again."), "blocked", _("Open the internet")),
-        }.get(status, (_("Disconnected"), _("Press the button to connect") if ids else _("Add an .ovpn file to begin"), "off", _("Connect")))
+        }.get(status, (_("Disconnected"), _("Press the button to connect") if ids else _("Add a config to begin"), "off", _("Connect")))
         if status == "disconnected" and st.get("error_code"):
             title, detail = _("Could not connect"), explain(st["error_code"], st.get("error", ""))
         if status == "connected":
-            detail = _("Server {}", ltr(st.get("server"))) + "  •  " + _("Address {}", ltr(st.get("ip")))
+            detail = _("Server {}", ltr(st.get("server")))
+            if st.get("ip"):
+                detail += "  •  " + _("Address {}", ltr(st["ip"]))
             if st.get("other_vpn"):
                 detail += "\n" + _("Another VPN ({}) is active too. “Direct” traffic goes through it.", ltr(st["other_vpn"]))
         self.title.set_label(title)
@@ -473,8 +486,14 @@ class HotspotPage(Page):
 class ProfilesPage(Page):
     def __init__(self, win):
         super().__init__(win)
-        self.list = self.group(_("Configs"), _("Drop an .ovpn file here or add one"), ListGroup)
-        self.list.set_header_suffix(icon_button("list-add-symbolic", _("Add a file"), win.choose_file))
+        self.lists = {}
+        for kind, title, text, label, add in (
+                ("subscription", _("Subscriptions"), _("Lists of V2Ray servers that stay up to date"), _("Add a subscription"), lambda: win.add_links(True)),
+                ("server", _("Single servers"), _("V2Ray links: vless, vmess, trojan, ss, hysteria2, tuic"), _("Add a single server"), lambda: win.add_links(False)),
+                ("openvpn", "OpenVPN", _("Drop an .ovpn file here or add one"), _("Add a file"), win.choose_file)):
+            g = self.group(title, text, ListGroup)
+            g.set_header_suffix(icon_button("list-add-symbolic", label, add))
+            self.lists[kind] = g
         g = self.group(_("Connection"))
         self.auto = self.switch(g, _("Connect automatically"), _("Use the last config when the computer starts"), "auto_connect")
         self.kill = self.switch(g, _("Kill switch"), _("If the VPN stops unexpectedly, keep foreign traffic blocked so your real address does not leak"), "kill_switch")
@@ -530,18 +549,42 @@ class ProfilesPage(Page):
                 row.set_text(" ".join(se[key]))
         active = st.get("profile_id") if st.get("status") in ACTIVE else None
 
-        def rows():
+        def rows(kind, profiles):
             out = []
-            for p in self.win.profiles:
-                row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), subtitle=ltr(GLib.markup_escape_text(p["server"])))
+            for p in profiles:
+                row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), subtitle=GLib.markup_escape_text(describe(p)))
                 row.add_prefix(Gtk.Image(icon_name="object-select-symbolic" if p["id"] == active else "channel-secure-symbolic"))
+                if kind == "subscription":
+                    row.set_activatable(True)
+                    row.set_tooltip_text(_("Show the servers"))
+                    row.connect("activated", lambda _r, p=p: self.win.show_servers(p["id"]))
+                    if p["online"]:
+                        b = icon_button("view-refresh-symbolic", _("Update the list"), lambda: None)
+                        b.connect("clicked", lambda b, p=p: self.win.update_subscription(p["id"], b))
+                        row.add_suffix(b)
+                elif kind == "server":
+                    b = icon_button("network-transmit-receive-symbolic", _("Test the speed"), lambda: None)
+                    b.connect("clicked", lambda b, p=p: self.test(p, b))
+                    row.add_suffix(b)
                 row.add_suffix(icon_button("document-edit-symbolic", _("Edit"), lambda p=p: self.edit(p)))
                 row.add_suffix(icon_button("user-trash-symbolic", _("Remove"), lambda p=p: self.delete(p)))
                 out.append(row)
             if not out:
-                out.append(Adw.ActionRow(title=_("No configs yet"), css_classes=["dim-label"]))
+                out.append(Adw.ActionRow(title={"subscription": _("No subscriptions yet"), "server": _("No single servers yet")}
+                                         .get(kind, _("No configs yet")), css_classes=["dim-label"]))
             return out
-        self.list.fill([self.win.profiles, active], rows)
+        for kind, g in self.lists.items():
+            l = [p for p in self.win.profiles if p["kind"] == kind]
+            g.fill([l, active], lambda kind=kind, l=l: rows(kind, l))
+
+    def test(self, p, button):
+        button.set_sensitive(False)
+
+        def done(servers):
+            button.set_sensitive(True)
+            ms = servers[0]["delay"] if servers else -1
+            self.win.toast(_("{} answers in {} ms", p["name"], num(ms)) if ms > 0 else _("{} does not answer", p["name"]))
+        self.win.test_servers(p["id"], done, lambda: button.set_sensitive(True))
 
     def edit(self, p):
         d = Adw.AlertDialog(heading=_("Edit config"))
@@ -570,7 +613,8 @@ class ProfilesPage(Page):
         d.present(self.win)
 
     def delete(self, p):
-        d = Adw.AlertDialog(heading=_("Delete this config?"), body=_("“{}” and its keys are removed from openinit. Your original file stays.", p["name"]))
+        d = Adw.AlertDialog(heading=_("Delete this config?"), body=_("“{}” and its keys are removed from openinit. Your original file stays.", p["name"])
+                            if p["kind"] == "openvpn" else _("“{}” is removed from openinit.", p["name"]))
         d.add_response("cancel", _("Cancel"))
         d.add_response("delete", _("Remove"))
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)

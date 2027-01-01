@@ -92,7 +92,7 @@ type udpFlow struct {
 }
 
 func tunnelIndex() uint32 {
-	i, err := net.InterfaceByName(netcfg.Dev)
+	i, err := net.InterfaceByName(netcfg.Device())
 	if err != nil {
 		return 0
 	}

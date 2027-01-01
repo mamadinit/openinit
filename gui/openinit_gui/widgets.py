@@ -17,6 +17,7 @@ window { font-family: "Vazirmatn", "Noto Sans Arabic", "Adwaita Sans", sans-seri
 .lane.direct { background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
 .lane.off { background: color-mix(in srgb, currentColor 6%, transparent); }
 .mono { font-family: monospace; font-size: 0.85em; }
+.links, .links text { background: transparent; }
 .qr { background: white; border-radius: 12px; padding: 12px; }
 """
 

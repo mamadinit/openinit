@@ -9,7 +9,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import i18n  # noqa: E402
 from .client import Client, LocalState, SystemProxy, explain  # noqa: E402
-from .i18n import _  # noqa: E402
+from .i18n import _, num  # noqa: E402
+from .dialogs import AddDialog, AddLinks, ServersDialog  # noqa: E402
 from .pages import HomePage, HotspotPage, ProfilesPage, RoutingPage  # noqa: E402
 from .widgets import load_css  # noqa: E402
 
@@ -21,6 +22,7 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title="openinit", default_width=460, default_height=780,
                          width_request=360, height_request=420)
         self.state, self.settings, self.profiles = {}, {}, []
+        self.servers_dialog = None
         self.auth_dialog, self.present_now, self.queued = None, False, False
         self.local = LocalState()
         self.sysproxy = SystemProxy(self.local)
@@ -95,6 +97,8 @@ class Window(Adw.ApplicationWindow):
             self.profiles = profiles
             for p in self.pages:
                 p.refresh()
+            if self.servers_dialog:
+                self.servers_dialog.refresh()
             self.root.set_visible_child_name("main")
             self.sync_proxy()
             self.sync_auth()
@@ -133,11 +137,50 @@ class Window(Adw.ApplicationWindow):
     def connect_profile(self, pid):
         self.call("Connect", "s", (pid,))
 
-    # -- importing --
+    # -- adding --
+
+    def add_any(self):
+        AddDialog(self).present(self)
+
+    def add_links(self, subscription):
+        AddLinks(self, subscription).present(self)
+
+    def show_servers(self, pid):
+        if not self.servers_dialog:
+            self.servers_dialog = ServersDialog(self, pid)
+            self.servers_dialog.connect("closed", lambda *_: setattr(self, "servers_dialog", None))
+            self.servers_dialog.present(self)
+
+    def update_subscription(self, pid, button=None):
+        if button:
+            button.set_sensitive(False)
+
+        def done(s):
+            if button:
+                button.set_sensitive(True)
+            self.toast(_("List updated, {} servers", num(len(json.loads(s)["servers"]))))
+
+        def error(code, msg):
+            if button:
+                button.set_sensitive(True)
+            self.error(code, msg)
+        self.call("UpdateSubscription", "s", (pid,), done=done, error=error)
+
+    def test_servers(self, pid, done, error=None):
+        def failed(code, msg):
+            if error:
+                error()
+            self.error(code, msg)
+        self.call("TestServers", "s", (pid,), done=lambda s: done(json.loads(s)), error=failed)
+
+    def added(self, profiles):
+        if self.state.get("status") == "disconnected":
+            self.patch({"last_profile": profiles[0]["id"]})
+        self.toast(_("“{}” added", profiles[0]["name"]) if len(profiles) == 1 else _("{} servers added", num(len(profiles))))
 
     def choose_file(self):
-        f = Gtk.FileFilter(name=_("OpenVPN config"))
-        for p in ("*.ovpn", "*.conf"):
+        f = Gtk.FileFilter(name=_("Config files"))
+        for p in ("*.ovpn", "*.conf", "*.yaml", "*.yml", "*.txt"):
             f.add_pattern(p)
         filters = Gio.ListStore.new(Gtk.FileFilter)
         filters.append(f)
@@ -169,7 +212,7 @@ class Window(Adw.ApplicationWindow):
         r = json.loads(out)
         if self.state.get("status") == "disconnected":
             self.patch({"last_profile": r["profile"]["id"]})
-        self.toast(_("“{}” added", r["profile"]["name"]))
+        self.toast(_("“{}” added", r["profile"]["name"]) if r["added"] == 1 else _("{} servers added", num(r["added"])))
         if r["warnings"]:
             self.toast(_("Unsafe options in the file were ignored"))
 

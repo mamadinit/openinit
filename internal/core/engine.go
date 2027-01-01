@@ -31,6 +31,7 @@ import (
 	"openinit/internal/ovpn"
 	"openinit/internal/policy"
 	"openinit/internal/proxy"
+	"openinit/internal/v2ray"
 )
 
 const (
@@ -80,8 +81,16 @@ type State struct {
 	HotspotIf   string       `json:"hotspot_if"`
 }
 
+// transport is the program that carries the tunnel: openvpn or the V2Ray core.
+type transport interface {
+	Events() <-chan ovpn.Event
+	Auth(authType, user, pass, otp string, challenge bool) error
+	Restart()
+	Stop()
+}
+
 type session struct {
-	proc    *ovpn.Process
+	proc    transport // nil until it runs
 	profile Profile
 
 	up       map[string]string // nil until the first connect
@@ -100,6 +109,7 @@ type session struct {
 type Config struct {
 	StateDir, RunDir string
 	OpenVPN          string
+	V2Ray            string // the mihomo binary
 	Hook             string
 	CgroupRoot       string // Linux only, like CgroupBase
 	CgroupBase       string
@@ -126,6 +136,9 @@ type Engine struct {
 	hs      hotspot.Hotspot
 
 	dns       *dnsfwd.Server
+	plain     *dnsfwd.Server // resolver for the V2Ray core, always outside the VPN
+	plainAddr string
+	delays    map[string]map[string]int // last test, by profile and server
 	proxy     *proxy.Server
 	proxyPort int
 	tracker   *apps.Tracker
@@ -151,9 +164,12 @@ func New(c Config) (*Engine, error) {
 		}}
 	e.proxy = &proxy.Server{Dev: netcfg.Dev, Lookup: e.dns.Lookup}
 	e.tracker = apps.New(apps.Options{Root: c.CgroupRoot, Base: c.CgroupBase, OnChange: e.scopesChanged, Direct: e.isDirect})
+	e.plain = &dnsfwd.Server{Direct: true, Upstreams: e.upstreams, Policy: e.dns.Policy}
+	e.delays = map[string]map[string]int{}
 	netcfg.Cleanup()
 	go netcfg.Watch(e.networkChanged)
 	go e.watchHotspot()
+	go e.refreshSubscriptions()
 	return e, nil
 }
 
@@ -216,8 +232,13 @@ func (e *Engine) State() State {
 
 func (e *Engine) Profiles() []Profile {
 	l := e.store.profiles()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	for i := range l {
 		l[i] = l[i].public()
+		for j := range l[i].Servers {
+			l[i].Servers[j].Delay = e.delays[l[i].ID][l[i].Servers[j].Name]
+		}
 	}
 	return l
 }
@@ -251,6 +272,9 @@ func (e *Engine) DeleteProfile(id string) error {
 		return fail("internal", err)
 	}
 	e.notify("profiles")
+	e.mu.Lock()
+	delete(e.delays, id)
+	e.mu.Unlock()
 	return nil
 }
 
@@ -424,23 +448,41 @@ func (e *Engine) Connect(id string) error {
 	e.store.saveSettings(set)
 
 	e.logf("connecting to %s", p.Name)
-	opts := ovpn.Options{Binary: e.cfg.OpenVPN, RunDir: e.cfg.RunDir, Dev: netcfg.Dev, Config: p.Config, Hook: e.cfg.Hook}
-	if runtime.GOOS == "windows" {
-		opts.PickRemote = e.pickRemote
-	}
-	if err = netcfg.Prepare(e.cfg.OpenVPN); err == nil && opts.PickRemote != nil {
-		err = e.prepareServers(p.Config)
-	}
-	if err == nil {
-		s.proc, err = ovpn.Start(opts)
+	code := "openvpn"
+	if p.Kind == KindOpenVPN {
+		err = e.startOpenVPN(s)
+	} else {
+		code = "v2ray"
+		err = e.startV2Ray(s)
 	}
 	if err != nil {
 		e.ended(s, err.Error())
-		return fail("openvpn", err)
+		return fail(code, err)
 	}
 	go e.handle(s)
 	e.notify("state")
 	return nil
+}
+
+func (e *Engine) startOpenVPN(s *session) error {
+	netcfg.SetDevice(netcfg.Dev)
+	opts := ovpn.Options{Binary: e.cfg.OpenVPN, RunDir: e.cfg.RunDir, Dev: netcfg.Dev, Config: s.profile.Config, Hook: e.cfg.Hook}
+	if runtime.GOOS == "windows" {
+		opts.PickRemote = e.pickRemote
+	}
+	if err := netcfg.Prepare(e.cfg.OpenVPN); err != nil {
+		return err
+	}
+	if opts.PickRemote != nil {
+		if err := e.prepareServers(s.profile.Config); err != nil {
+			return err
+		}
+	}
+	p, err := ovpn.Start(opts)
+	if err == nil {
+		s.proc = p
+	}
+	return err
 }
 
 // pickRemote resolves a server name and keeps the server reachable outside the
@@ -639,10 +681,17 @@ func (e *Engine) connected(s *session, ev ovpn.Event) {
 		e.abort(s, "network", err)
 		return
 	}
-	e.logf("connected, address %s", s.up["ifconfig_local"])
+	v2 := s.profile.Kind != KindOpenVPN
+	if v2 {
+		e.logf("connected through %s", ev.Remote)
+	} else {
+		e.logf("connected, address %s", s.up["ifconfig_local"])
+	}
 	e.setState(func(st *State) {
 		st.Status, st.Step, st.Auth, st.LastProblem = Connected, "", nil, ""
-		st.IP, st.IP6 = s.up["ifconfig_local"], s.up["ifconfig_ipv6_local"]
+		if !v2 { // the address inside a V2Ray tunnel says nothing
+			st.IP, st.IP6 = s.up["ifconfig_local"], s.up["ifconfig_ipv6_local"]
+		}
 		if ev.Remote != "" {
 			st.Server = ev.Remote
 		}
@@ -725,6 +774,9 @@ func (e *Engine) ended(s *session, why string) {
 	e.mu.Lock()
 	hold := e.applied != nil && e.set.KillSwitch
 	code, msg := "openvpn", e.state.LastProblem
+	if s.profile.Kind != KindOpenVPN {
+		code = "v2ray"
+	}
 	if msg == "" {
 		msg = why
 	}
@@ -947,6 +999,14 @@ func (e *Engine) networkChanged() {
 	e.op.Lock()
 	defer e.op.Unlock()
 	e.logf("the network changed")
+	e.mu.Lock()
+	s := e.sess
+	e.mu.Unlock()
+	if s != nil && !s.stopping {
+		if p, ok := s.proc.(*v2ray.Process); ok {
+			p.SetInterface(netcfg.Physical(s.profile.Source.Addrs()))
+		}
+	}
 	if err := e.converge(); err != nil {
 		e.logf("%v", err)
 	}

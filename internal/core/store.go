@@ -16,6 +16,7 @@ import (
 	"openinit/internal/hotspot"
 	"openinit/internal/ovpn"
 	"openinit/internal/policy"
+	"openinit/internal/v2ray"
 )
 
 const (
@@ -136,12 +137,34 @@ type Profile struct {
 	KeyPass  string   `json:"key_password,omitempty"`
 	Server   string   `json:"server"` // first remote, for display
 	Saved    bool     `json:"has_password"`
+
+	Kind string `json:"kind"` // KindOpenVPN, KindServer or KindSubscription
+	// The rest is for V2Ray servers.
+	Source   *v2ray.Source  `json:"source,omitempty"`
+	URL      string         `json:"url,omitempty"` // as good as a password
+	Link     string         `json:"link,omitempty"`
+	Servers  []v2ray.Server `json:"servers,omitempty"`
+	Selected string         `json:"selected"` // empty: the fastest
+	Online   bool           `json:"online"`   // the list has an address to update from
+	Updated  int64          `json:"updated,omitempty"`
+	Interval int            `json:"interval,omitempty"` // hours between updates
+	Used     uint64         `json:"used,omitempty"`     // bytes, as the provider counts them
+	Total    uint64         `json:"total,omitempty"`
+	Expires  int64          `json:"expires,omitempty"`
 }
+
+const (
+	KindOpenVPN      = "openvpn"
+	KindServer       = "server"       // a single share link
+	KindSubscription = "subscription" // a list of servers
+)
 
 // public strips everything a list view must not carry.
 func (p Profile) public() Profile {
 	p.Saved = p.Password != ""
 	p.Config, p.Password, p.KeyPass = "", "", ""
+	p.Online = p.URL != ""
+	p.URL, p.Link, p.Source = "", "", nil
 	return p
 }
 
@@ -195,7 +218,11 @@ func (s store) profile(id string) (Profile, error) {
 	if err != nil {
 		return p, errors.New("no such profile")
 	}
-	return p, json.Unmarshal(data, &p)
+	err = json.Unmarshal(data, &p)
+	if p.Kind == "" { // saved by an older version
+		p.Kind = KindOpenVPN
+	}
+	return p, err
 }
 
 func (s store) saveProfile(p Profile) error {
@@ -218,6 +245,12 @@ func (s store) profiles() []Profile {
 	return list
 }
 
+func newID() string {
+	id := make([]byte, 6)
+	rand.Read(id)
+	return hex.EncodeToString(id)
+}
+
 func newProfile(name, config, user, pass string) (Profile, []string, error) {
 	c, err := ovpn.ParseConfig(config, nil)
 	if err != nil {
@@ -230,9 +263,7 @@ func newProfile(name, config, user, pass string) (Profile, []string, error) {
 	if user == "" {
 		user, pass = c.Username, c.Password
 	}
-	id := make([]byte, 6)
-	rand.Read(id)
-	p := Profile{ID: hex.EncodeToString(id), Name: name, NeedAuth: c.NeedAuth, Remotes: c.Remotes,
+	p := Profile{ID: newID(), Kind: KindOpenVPN, Name: name, NeedAuth: c.NeedAuth, Remotes: c.Remotes,
 		Config: c.Text, Username: user, Password: pass}
 	for l := range strings.Lines(c.Text) {
 		if f := strings.Fields(l); len(f) > 1 && f[0] == "remote" {

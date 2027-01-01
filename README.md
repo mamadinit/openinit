@@ -1,7 +1,7 @@
 <div align="center">
   <img src="data/org.openinit.App.svg" width="96" alt="">
   <h1>openinit</h1>
-  <p><b>An OpenVPN client for Linux and Windows that lets you decide what uses the VPN.</b></p>
+  <p><b>An OpenVPN and V2Ray client for Linux and Windows that lets you decide what uses the VPN.</b></p>
   <p>
     <a href="https://github.com/mamadinit/openinit/actions/workflows/ci.yml"><img src="https://github.com/mamadinit/openinit/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://github.com/mamadinit/openinit/releases/latest"><img src="https://img.shields.io/github/v/release/mamadinit/openinit" alt="Latest release"></a>
@@ -10,12 +10,14 @@
   <p>English · <a href="README.fa.md">فارسی</a></p>
 </div>
 
-Give openinit an `.ovpn` file and press one button. Then choose which apps, sites and countries go through the VPN and which do not. It was made with Iran in mind: Iranian sites, many of which refuse foreign visitors, open directly while everything else uses the VPN.
+Give openinit an `.ovpn` file, a V2Ray link or a subscription, and press one button. Then choose which apps, sites and countries go through the VPN and which do not. It was made with Iran in mind: Iranian sites, many of which refuse foreign visitors, open directly while everything else uses the VPN.
 
 ![The Linux app: home, routing, hotspot and settings](docs/images/linux.png)
 
 ## Features
 
+- **OpenVPN and V2Ray.** `.ovpn` files, single links (VLESS with Reality, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and more) and subscriptions that update themselves. Everything below works the same for all of them.
+- **Subscriptions done properly**: pick a server or let openinit use the fastest one, test them all at once, see the traffic and days you have left.
 - **Split tunneling** by app, by domain and by country. Exempt a few apps, or send only a few through the VPN.
 - **Iranian sites, direct or not**, with one switch. Covers `.ir`, well-known domains and every address range registered in Iran.
 - **Tunnel mode** for the whole system, or **proxy mode**: a local SOCKS5 and HTTP port that leaves the system's routing alone.
@@ -23,9 +25,12 @@ Give openinit an `.ovpn` file and press one button. Then choose which apps, site
 - **Kill switch and leak protection** for IPv4, IPv6 and DNS.
 - **A window and a command line** that do the same things. The window speaks English and Persian.
 
+![Adding configs, choosing a server and the list of configs](docs/images/v2ray.png)
+
 |  | Linux | Windows |
 |---|---|---|
 | Tunnel, proxy, domain and country rules, kill switch | ✅ | ✅ |
+| OpenVPN, V2Ray links, subscriptions | ✅ | ✅ |
 | Rules for single apps | ✅ | ✅ through the WinDivert driver |
 | Hotspot | ✅ | 🧪 experimental |
 | Overall | stable | beta |
@@ -52,7 +57,7 @@ The installer is not code-signed, so SmartScreen warns about an unknown publishe
 
 ## Use
 
-1. Drop your `.ovpn` file on the window.
+1. Press **+** and add a subscription, a server link or an `.ovpn` file.
 2. Press the power button.
 3. Open **Routing** to choose what uses the VPN.
 
@@ -60,6 +65,8 @@ Or from a terminal:
 
 ```bash
 openinit import my.ovpn
+openinit sub add https://example.com/my-subscription
+openinit add "vless://..."
 openinit connect
 openinit iran direct                    # Iranian sites bypass the VPN
 openinit app direct add firefox         # so does Firefox
@@ -74,12 +81,14 @@ The [user guide](docs/usage.md) covers every command, how rules are ranked, and 
 
 - **Encrypted DNS in the browser** hides site names from openinit. Domain rules then have no effect and only address rules remain. Turn off "Secure DNS" in the browser if you rely on them.
 - **Sites behind a shared CDN** share addresses. Exempting one may exempt others on the same address.
-- openinit is a client. You need a server, or a provider that gives you `.ovpn` files. TAP (`dev tap`) configs are not supported.
+- openinit is a client. You need a server, or a provider that gives you `.ovpn` files, links or a subscription. TAP (`dev tap`) configs are not supported.
+- **Links and subscription addresses contain your key.** Share them like a password: not at all. openinit does not show them again after you added them.
+- V2Ray servers carry TCP and UDP, so `ping` does not work through them, and UDP only works if the server allows it. Full Xray JSON configs are not supported, only links, subscriptions and the servers of Clash files.
 - Options that run programs (`up`, `plugin` and so on) are removed from configs on purpose.
 
 ## How it works
 
-A small privileged service runs `openvpn` and steers traffic; the window and the command line only talk to it. On Linux it uses packet marks, policy routing and nftables, on Windows routes, the Windows Filtering Platform and name resolution policies. Everything it adds is its own and is removed on disconnect. [docs/architecture.md](docs/architecture.md) has the details.
+A small privileged service runs `openvpn`, or [mihomo](https://github.com/MetaCubeX/mihomo) for V2Ray servers, and steers traffic; the window and the command line only talk to it. On Linux it uses packet marks, policy routing and nftables, on Windows routes, the Windows Filtering Platform and name resolution policies. Everything it adds is its own and is removed on disconnect. [docs/architecture.md](docs/architecture.md) has the details.
 
 ## Contributing
 
@@ -87,4 +96,4 @@ Bug reports, translations and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.m
 
 ## License
 
-[MIT](LICENSE). Bundled and linked software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). openinit is not affiliated with OpenVPN Inc.
+[MIT](LICENSE). Bundled and linked software is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Both packages include the unmodified mihomo program, which is GPLv3 and runs as a separate process. openinit is not affiliated with OpenVPN Inc., Project V or MetaCubeX.

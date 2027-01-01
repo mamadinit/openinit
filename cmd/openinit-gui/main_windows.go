@@ -117,12 +117,12 @@ func (a *app) call(method, raw string, files []string) (any, error) {
 		return ""
 	}
 	switch method {
-	case "GetState", "GetSettings", "ListProfiles", "HotspotClients": // JSON in a string
+	case "GetState", "GetSettings", "ListProfiles", "HotspotClients", "AddServers", "AddSubscription", "UpdateSubscription", "TestServers": // JSON in a string
 		var out json.RawMessage
-		err := a.c.JSON(method, &out)
+		err := a.c.JSON(method, &out, args...)
 		return out, err
 	case "GetLogs", "UpdateSettings", "EditList", "Connect", "Disconnect", "SubmitAuth", "RenameProfile", "SetCredentials",
-		"DeleteProfile", "ResolveApp", "UpdateLists", "StartHotspot", "StopHotspot":
+		"DeleteProfile", "SelectServer", "ResolveApp", "UpdateLists", "StartHotspot", "StopHotspot":
 		var out json.RawMessage
 		err := a.c.Call(method, &out, args...)
 		return out, err
@@ -143,7 +143,7 @@ func (a *app) call(method, raw string, files []string) (any, error) {
 		}
 		return true, sysproxy.Disable()
 	case "pickConfigs":
-		return a.importAll(openFiles(uintptr(a.w.Window()), "OpenVPN (*.ovpn;*.conf)\x00*.ovpn;*.conf\x00", true)), nil
+		return a.importAll(openFiles(uintptr(a.w.Window()), "*.ovpn, *.conf, *.yaml, *.yml, *.txt\x00*.ovpn;*.conf;*.yaml;*.yml;*.txt\x00", true)), nil
 	case "pickProgram":
 		if l := openFiles(uintptr(a.w.Window()), "*.exe\x00*.exe\x00", false); len(l) > 0 {
 			return l[0], nil

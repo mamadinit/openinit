@@ -50,7 +50,7 @@ button.row:hover { background: var(--hover); }
 .btn.main { background: var(--accent); color: var(--on-accent); }
 .btn.bad { background: var(--danger); color: var(--on-accent); }
 .btn:disabled { opacity: .5; cursor: default; }
-select, input[type=text], input[type=password], input[type=number], input[type=search] {
+textarea, select, input[type=text], input[type=password], input[type=number], input[type=search] {
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; min-width: 0; max-width: 100%;
 }
 .row select { max-width: 60%; }
@@ -95,6 +95,16 @@ input.ltr { text-align: left; }
 .lane.vpn { background: color-mix(in srgb, var(--ok) 16%, transparent); }
 .lane.direct { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 [dir=rtl] .lane .flip { transform: scaleX(-1); }
+[dir=rtl] .row .flip { transform: scaleX(-1); }
+textarea { font: inherit; color: inherit; resize: vertical; }
+textarea.ltr { text-align: left; word-break: break-all; }
+button.open { text-align: start; padding: 0; }
+.tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.radio { width: 18px; height: 18px; flex: none; border-radius: 50%; border: 2px solid var(--track); }
+[aria-pressed=true] > .radio { border: 5px solid var(--accent); }
+.delay { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delay.good { color: var(--ok); }
+.icon:disabled { opacity: .4; cursor: default; }
 .qr { width: 196px; margin: 0 auto; padding: 12px; background: #fff; border-radius: 12px; }
 .qr img { display: block; width: 100%; image-rendering: pixelated; }
 

@@ -19,6 +19,8 @@ import (
 )
 
 type Server struct {
+	// Direct makes every query go to the resolvers of the physical network.
+	Direct    bool
 	Dev       string
 	Policy    func() *policy.Policy
 	Upstreams func(vpn bool) []string // host:port, in order of preference
@@ -114,7 +116,7 @@ func (s *Server) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	p := s.Policy()
 	class := p.Domain(name)
 	server := p.Server(name)
-	viaVPN := class != policy.Direct && !server && !policy.Local(name)
+	viaVPN := !s.Direct && class != policy.Direct && !server && !policy.Local(name)
 	if qtype == dns.TypeAAAA && viaVPN && s.NoIPv6(class) {
 		return empty(q, dns.RcodeSuccess), nil
 	}
@@ -122,7 +124,7 @@ func (s *Server) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	if class != policy.Default && !server {
+	if class != policy.Default && !server && s.Learn != nil {
 		if addrs := addresses(r); len(addrs) > 0 {
 			s.Learn(name, class, addrs)
 		}
@@ -186,14 +188,41 @@ func (s *Server) query(ctx context.Context, q *dns.Msg, vpn bool) (*dns.Msg, err
 	ask := func(server string) {
 		d := &net.Dialer{Control: mark.Control(m, dev), Timeout: 4 * time.Second}
 		c := &dns.Client{Net: "udp", Dialer: d, Timeout: 4 * time.Second, UDPSize: 4096}
-		r, _, err := c.ExchangeContext(ctx, q.Copy(), server)
-		if err == nil && r.Truncated {
-			c.Net = "tcp"
-			if full, _, terr := c.ExchangeContext(ctx, q.Copy(), server); terr == nil {
-				r = full
+		results := make(chan result, 2)
+		over := func(proto string) {
+			c := *c
+			c.Net = proto
+			go func() {
+				r, _, err := c.ExchangeContext(ctx, q.Copy(), server)
+				results <- result{r, err}
+			}()
+		}
+		// TCP follows when the answer was cut, or when UDP seems to get lost:
+		// many V2Ray servers do not carry it, and some networks drop it.
+		over("udp")
+		tcp, pending := false, 1
+		wait := time.After(700 * time.Millisecond)
+		var best result
+		for pending > 0 {
+			select {
+			case <-wait:
+			case res := <-results:
+				pending--
+				if res.err == nil && !res.r.Truncated {
+					ch <- res
+					return
+				}
+				if best.r == nil {
+					best = res
+				}
+			}
+			if !tcp {
+				tcp = true
+				pending++
+				over("tcp")
 			}
 		}
-		ch <- result{r, err}
+		ch <- best
 	}
 	next, pending := 0, 0
 	start := func() {

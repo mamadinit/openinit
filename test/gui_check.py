@@ -100,9 +100,90 @@ def scenario():
     shot("8-off")
 
 
+def find(widget, test):
+    """The first widget below this one that passes the test."""
+    c = widget.get_first_child()
+    while c:
+        r = c if test(c) else find(c, test)
+        if r:
+            return r
+        c = c.get_next_sibling()
+    return None
+
+
+def v2ray():
+    w = a.win
+    expect("daemon found", wait(lambda: w.settings and w.root.get_visible_child_name() == "main"))
+    home, _routing, _hotspot, profiles = w.pages
+    links = pathlib.Path(ovpn).read_text(encoding="utf-8").split()
+    sleep(0.3)
+    home.power.button.emit("clicked")
+    sleep(0.6)
+    shot("1-add")
+    w.get_visible_dialog().close()
+    sleep(0.5)
+
+    w.add_links(True)
+    d = w.get_visible_dialog()
+    d.set(links[0])
+    d.add()
+    expect("a wrong kind of link is explained", wait(lambda: d.problem.get_visible()))
+    sleep(0.3)
+    shot("2-subscription")
+    d.set("http://panel.com/sub/secret")
+    d.name.set_text("My servers")
+    d.add()
+    expect("subscription added", wait(lambda: len(w.profiles) == 1 and len(w.profiles[0]["servers"]) == 6 and not w.get_visible_dialog()))
+    sub = w.profiles[0]
+
+    def current():
+        return next(p for p in w.profiles if p["id"] == sub["id"])
+    w.add_links(False)
+    d = w.get_visible_dialog()
+    d.set("\n".join(links[4:6]))
+    sleep(0.5)
+    shot("3-links")
+    d.add()
+    expect("two single servers added", wait(lambda: len(w.profiles) == 3))
+    w.patch({"last_profile": sub["id"]})
+    wait(lambda: w.settings["last_profile"] == sub["id"])
+    sleep(0.3)
+    expect("server row is shown", home.server.get_visible())
+    home.power.button.emit("clicked")
+    expect("connects", wait(lambda: w.state.get("status") == "connected"))
+    expect("no address is shown", "10." not in home.detail.get_label() and "198." not in home.detail.get_label())
+    shot("4-connected")
+
+    home.server.emit("activated")
+    wait(lambda: w.servers_dialog)
+    w.servers_dialog.test.emit("clicked")
+    expect("all servers tested", wait(lambda: sum(s["delay"] > 0 for s in current()["servers"]) == 4
+                                      and w.servers_dialog.test.get_sensitive(), 15))
+    sleep(0.3)
+    shot("5-servers")
+    row = find(w.servers_dialog.list, lambda c: getattr(c, "server", None) == "Shadowsocks")
+    w.servers_dialog.list.emit("row-activated", row)
+    expect("another server is used", wait(lambda: w.state.get("server") == "Shadowsocks" and w.state["status"] == "connected"))
+    w.servers_dialog.update.emit("clicked")
+    sleep(1.5)
+    expect("list updated", current()["selected"] == "Shadowsocks" and w.servers_dialog.update.get_sensitive())
+    w.servers_dialog.close()
+    w.stack.set_visible_child_name("profiles")
+    sleep(0.6)
+    shot("6-settings")
+    single = next(p for p in w.profiles if p["kind"] == "server")
+    button = find(profiles.lists["server"], lambda c: isinstance(c, Gtk.Button) and c.get_icon_name() == "network-transmit-receive-symbolic")
+    button.emit("clicked")
+    expect("single server tested", wait(lambda: any(s["delay"] > 0 for p in w.profiles if p["kind"] == "server" for s in p["servers"]), 15))
+    w.connect_profile(single["id"])
+    expect("switches to a single server", wait(lambda: w.state.get("profile_id") == single["id"] and w.state["status"] == "connected"))
+    w.call("Disconnect")
+    expect("disconnects", wait(lambda: w.state.get("status") == "disconnected"))
+
+
 def go():
     try:
-        scenario()
+        v2ray() if ovpn.endswith("links.txt") else scenario()
     except Exception:
         traceback.print_exc()
         fails.append("exception")

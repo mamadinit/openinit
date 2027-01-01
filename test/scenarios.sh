@@ -12,7 +12,7 @@ bad() { echo "  FAIL  $1"; fails=$((fails + 1)); }
 # is DESCRIPTION WANT GOT
 is() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: want '$2', got '$3'"; fi; }
 connect() { # gives up early, so that a broken build fails fast
-	timeout 12 openinit connect || { echo "  FAIL  could not connect"; openinit logs | tail -n 25; tail -n 5 $dir/daemon.log $dir/server.log; exit 1; } >&2
+	timeout 12 openinit connect "$@" || { echo "  FAIL  could not connect"; openinit logs | tail -n 25; tail -n 5 $dir/daemon.log $dir/server.log; exit 1; } >&2
 }
 get() { curl -4 -s -m 5 "$@" 2>/dev/null || echo "error"; }
 until_() { for _ in $(seq 50); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
@@ -95,9 +95,19 @@ X
 	echo "auth-user-pass-verify $dir/verify via-file" >>$dir/server.conf
 	echo "auth-user-pass" >>$dir/client.ovpn
 fi
-start_server() { $IN openvpn --config $dir/server.conf >>$dir/server.log 2>&1 & server=$!; }
+case $name in v2ray*)
+	VPN=10.8.0.1
+	python3 "$here/v2ray.py" "$XRAY" $dir 198.51.100.1 $VPN || exit 1
+	start_server() { $IN "$XRAY" run -c $dir/xray.json >>$dir/server.log 2>&1 & server=$!; }
+	# Some of the servers, two that never answer, and a line that is not a server.
+	{ sed -n '1p;4p;9p;12p' $dir/links.txt; echo "vless://b831381d-6324-4d53-ad4f-8cda48b30811@198.51.100.1:9?type=tcp#Dead"
+		echo "trojan://x@198.51.100.77:443#Gone"; echo "REMARKS=hello"; } >$dir/sub.txt
+	extra=$dir ;;
+*)	start_server() { $IN openvpn --config $dir/server.conf >>$dir/server.log 2>&1 & server=$!; }
+	extra= ;;
+esac
 start_server
-$IN python3 "$here/internet.py" $dir/dns.log >$dir/internet.log 2>&1 &
+$IN python3 "$here/internet.py" $dir/dns.log $extra >$dir/internet.log 2>&1 &
 until_ grep -q ready $dir/internet.log || cat $dir/internet.log
 
 cat >$dir/bus.conf <<X
@@ -108,7 +118,7 @@ X
 export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/bus
 dbus-daemon --config-file=$dir/bus.conf --nofork --nopidfile --nosyslog 2>$dir/bus.log &
 until_ test -S /run/bus
-if [ $name = hotspot ] || [ $name = gui ]; then
+if [ $name = hotspot ] || [ $name = gui ] || [ $name = v2ray-hotspot ]; then
 	ip netns add phone
 	ip link add wlan0 type veth peer name wlan0 netns phone
 	ip link set wlan0 up
@@ -137,21 +147,23 @@ clean() { # nothing of ours may stay behind
 	is "$1: no IPv6 rules left" 2 "$(ip -6 rule | wc -l)"
 }
 
-if [ $name = gui ]; then
+if [ $name = gui ] || [ $name = v2ray-gui ]; then
+	what=$dir/client.ovpn
+	[ $name = gui ] || what=$dir/links.txt
 	# Private display, session bus and home: the real desktop is not involved.
 	mkdir -p $dir/home $dir/shots
 	mount -t tmpfs tmpfs /tmp/.X11-unix
 	HOME=$dir/home XDG_CONFIG_HOME=$dir/home/.config XDG_RUNTIME_DIR=$dir/home GSETTINGS_BACKEND=memory \
 		GDK_BACKEND=x11 GSK_RENDERER=cairo WAYLAND_DISPLAY= DBUS_SESSION_BUS_ADDRESS= LANG=C.UTF-8 NO_AT_BRIDGE=1 GTK_A11Y=none \
 		xvfb-run -a -s "-screen 0 1000x1000x24" dbus-run-session -- \
-		python3 "$here/gui_check.py" $dir/shots $dir/client.ovpn 2>&1 || fails=1
+		python3 "$here/gui_check.py" $dir/shots $what 2>&1 || fails=1
 	[ -n "${SHOTS:-}" ] && cp $dir/shots/*.png "$SHOTS"
 	exit $fails
 fi
 
 is "before: direct" $DIRECT "$(get http://foreign.com)"
 [ $fails = 0 ] || { cat $dir/internet.log; exit 1; } # the test bed itself is broken
-openinit import $dir/client.ovpn --name "test profile" 2>&1 | sed 's/^/  | /'
+case $name in v2ray*) ;; *) openinit import $dir/client.ovpn --name "test profile" 2>&1 | sed 's/^/  | /' ;; esac
 
 case $name in
 tunnel)
@@ -338,7 +350,99 @@ auth)
 	openinit disconnect
 	openinit remove test && is "deleted" "" "$(openinit list)"
 	;;
-hotspot)
+v2ray-links)
+	openinit add - <$dir/links.txt | sed 's/^/  | /'
+	is "every link is a profile of its own" 12 "$(openinit list | wc -l)"
+	openinit add "$(head -1 $dir/links.txt)" >/dev/null
+	is "the same link is not added twice" 12 "$(openinit list | wc -l)"
+	openinit list | sed 's/^..//; s/  .*//' >$dir/names
+	while read -r p; do
+		(connect "$p") >/dev/null || { bad "$p"; continue; }
+		is "$p" "$VPN $DIRECT" "$(get http://foreign.com) $(get http://site.ir)"
+	done <$dir/names
+	openinit disconnect
+	clean "disconnect"
+	openinit import $dir/clash.yaml --name clash | sed 's/^/  | /'
+	is "Clash file: entries that go around the VPN are dropped" "Clash SS Clash VMess " "$(openinit servers clash | grep Clash | sed 's/^..//; s/  .*//' | sort | tr '\n' ' ')"
+	connect clash >/dev/null
+	is "Clash file works" $VPN "$(get http://foreign.com)"
+	for l in "vless://nonsense" "vmess://!!" "http://panel.com/sub/secret" "hello"; do
+		is "refused: $l" 1 "$(openinit add "$l" >/dev/null 2>&1; echo $?)"
+	done
+	;;
+v2ray)
+	is "subscription: added" 'added "سرورهای من" (6 servers)' "$(openinit sub add http://panel.com/sub/secret)"
+	is "a server link is not a subscription" 1 "$(openinit sub add "$(head -1 $dir/links.txt)" >/dev/null 2>&1; echo $?)"
+	is "the address is not revealed" "" "$( (openinit list; busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 ListProfiles) | grep -o 'secret\|vless:')"
+	is "stored files are private" "600" "$(stat -c %a $dir/state/profiles/*.json)"
+	openinit test >$dir/test; sed 's/^/  | /' $dir/test
+	is "test: four servers answer" 4 "$(grep -c ' ms$' $dir/test)"
+	is "test: two do not" 2 "$(grep -c 'no answer' $dir/test)"
+	is "test leaves the system alone" "$DIRECT" "$(get http://foreign.com)"
+	openinit add "$(sed -n 8p $dir/links.txt)" --name "تکی" | sed 's/^/  | /'
+	is "single servers stay apart" "1 1" "$(openinit list | grep -c subscription) $(openinit list | grep -c "تکی")"
+
+	connect "سرورهای من" | sed 's/^/  | /'; is_status connected || exit 1
+	: >$dir/dns.log
+	is "foreign site uses the VPN" $VPN "$(get http://foreign.com)"
+	is "Iranian address is direct" $DIRECT "$(get http://217.218.1.1)"
+	is ".ir name on a foreign address is direct" $DIRECT "$(get http://cdn.ir)"
+	is "foreign names are only asked through the VPN" "$VPN" "$(grep foreign.com $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	is ".ir names are asked directly" "$DIRECT" "$(grep cdn.ir $dir/dns.log | cut -d' ' -f1 | sort -u)"
+	is "IPv6 cannot leak" error "$(get -6 'http://[2606:4700::1]')"
+	is "UDP uses the VPN" "$VPN hi" "$(python3 -c 'import socket
+u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.settimeout(4);u.sendto(b"hi",("93.184.216.34",7));print(u.recv(99).decode())')"
+	openinit domain vpn add forced.com >/dev/null; openinit domain direct add listed.com >/dev/null
+	is "domain rules" "$VPN $DIRECT" "$(get http://forced.com) $(get http://sub.listed.com)"
+	openinit iran vpn; is "iran vpn" $VPN "$(get http://cdn.ir)"; openinit iran direct
+	openinit mode proxy >/dev/null
+	is "proxy mode" "$DIRECT $VPN" "$(get http://foreign.com) $(get -x socks5h://127.0.0.1:1080 http://foreign.com)"
+	openinit mode tunnel
+	mkdir -p /run/app && cp $(readlink -f $(command -v curl)) /run/app/myapp
+	loop() { bash -c 'exec -a x /run/app/myapp -s -m 20 -H "Connection: close" "http://93.184.216.34/[1-60]" -w "\n" --rate 5/s' >$1 & }
+	openinit app direct add /run/app/myapp >/dev/null
+	loop $dir/ex; sleep 4
+	is "excluded app goes direct, others do not" "$DIRECT $VPN" "$(tail -1 $dir/ex) $(get http://foreign.com)"
+	openinit split listed; openinit app vpn add /run/app/myapp >/dev/null; sleep 1.5
+	is "listed only: the app uses the VPN, others do not" "$VPN $DIRECT" "$(tail -1 $dir/ex) $(get http://foreign.com)"
+	openinit split all
+
+	openinit use "VMess WebSocket"
+	until_ sh -c 'openinit status --json | grep -q "\"server\":\"VMess WebSocket TLS\""'
+	is "another server while connected" "VMess WebSocket TLS $VPN" "$(status server) $(get http://foreign.com)"
+	: >$dir/dns.log
+	sed -i '/VMess\|^vmess/d' $dir/sub.txt
+	is "update while connected" "سرورهای من: 5 servers" "$(openinit sub update)"
+	is "the list came through the VPN" "sub $VPN" "$(grep ^sub $dir/dns.log | head -1)"
+	until_ is_status connected; until_ sh -c '! openinit status --json | grep -q "VMess"'
+	is "its server is gone: another one took over" "connected $VPN" "$(status status) $(get http://foreign.com)"
+
+	openinit app direct remove /run/app/myapp >/dev/null
+	kill $server; wait $server 2>/dev/null
+	is "no leak without the server" error "$(get http://foreign.com)"
+	is "Iranian sites work meanwhile" $DIRECT "$(get http://site.ir)"
+	openinit use auto # looks at once instead of at the next check
+	until_ is_status reconnecting; is "server lost" reconnecting "$(status status)"
+	start_server
+	for _ in $(seq 120); do is_status connected && break; sleep 0.1; done
+	is "reconnected by itself" $VPN "$(get http://foreign.com)"
+	pkill -9 -f "mihomo.* -d /run/openinit/core"; until_ is_status blocked
+	is "core died: kill switch" "blocked error $DIRECT" "$(status status) $(get -m 2 http://93.184.216.34) $(get http://site.ir)"
+	is "connect again from blocked" 0 "$(connect >/dev/null; echo $?)"
+	is "works again" $VPN "$(get http://foreign.com)"
+	kill -9 $daemon; sleep 0.5
+	is "the core quits when the daemon crashes" "" "$(pgrep -f 'mihomo.* -d /run/openinit')"
+	start_daemon
+	clean "restart after a crash"
+	connect "تکی" >/dev/null
+	is "single server works" $VPN "$(get http://foreign.com)"
+	openinit disconnect
+	clean "disconnect"
+	is "after disconnect" $DIRECT "$(get http://foreign.com)"
+	is "nothing of the core is left" "" "$(pgrep -f 'mihomo.* -d /run/openinit'; ls /run/openinit)"
+	;;
+hotspot|v2ray-hotspot)
+	[ $name = hotspot ] || openinit sub add http://panel.com/sub/secret | sed 's/^/  | /'
 	P="ip netns exec phone"
 	connect >/dev/null || exit 1
 	openinit hotspot on --ssid "خانه" --password "12345678" | sed 's/^/  | /'
@@ -359,7 +463,7 @@ hotspot)
 	openinit set hotspot '{"via_vpn": false}'
 	is "phone: VPN sharing off" $DIRECT "$(pget http://93.184.216.34)"
 	openinit set hotspot '{"via_vpn": true}'
-	pkill -9 -f "openvpn --config /run/openinit"; until_ is_status blocked
+	pkill -9 -f "(openvpn --config|mihomo.* -d) /run/openinit"; until_ is_status blocked
 	is "phone: kill switch" error "$(pget http://93.184.216.34)"
 	openinit disconnect
 	is "status" True "$(status hotspot)"

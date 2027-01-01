@@ -155,7 +155,8 @@ func start(out io.Writer) (*daemon, error) {
 	}
 	service := &pipe.Service{}
 	e, err := core.New(core.Config{StateDir: dir, RunDir: run, OpenVPN: netcfg.OpenVPN(), Hook: self,
-		StartHotspot: func(o hotspot.Options) (hotspot.Hotspot, error) { return hotspot.Start(netcfg.Dev, o) },
+		V2Ray:        filepath.Join(filepath.Dir(self), "mihomo.exe"),
+		StartHotspot: func(o hotspot.Options) (hotspot.Hotspot, error) { return hotspot.Start(netcfg.Device, o) },
 		OnChange:     service.Changed})
 	if err != nil {
 		ln.Close()

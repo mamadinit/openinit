@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,8 +26,9 @@ import (
 )
 
 const (
-	Dev     = "openinit" // name of our TAP adapter
-	DNSPort = 53         // Windows cannot be given another port
+	Dev     = "openinit"       // name of our TAP adapter, which openvpn uses
+	CoreDev = "openinit-v2ray" // adapter that the V2Ray core creates
+	DNSPort = 53               // Windows cannot be given another port
 	dnsIP   = "127.77.0.53"
 
 	// Unusual metrics identify our routes, so that they can be found again
@@ -58,19 +60,71 @@ var (
 	sublayer wf.SublayerID
 )
 
+var device atomic.Value // the adapter in use: Dev or CoreDev
+
+// SetDevice chooses the adapter for the next connection.
+func SetDevice(name string) { device.Store(name) }
+
+// Device returns the adapter in use.
+func Device() string {
+	if d, ok := device.Load().(string); ok {
+		return d
+	}
+	return Dev
+}
+
+// Physical names the network adapter that leads to the internet, or to a server
+// in a private network, which can be behind another one.
+func Physical(servers []netip.Addr) string {
+	tun, _, _ := tunnelLUID()
+	for _, a := range servers {
+		if !a.Is4() || !a.IsPrivate() {
+			continue
+		}
+		rows, _ := winipcfg.GetIPForwardTable2(windows.AF_INET)
+		bits, name := 1, ""
+		for i := range rows {
+			r := &rows[i]
+			if p := r.DestinationPrefix.Prefix(); r.InterfaceLUID != tun && r.Metric != directMetric && p.Bits() > bits && p.Contains(a) {
+				if iface, err := r.InterfaceLUID.Interface(); err == nil {
+					bits, name = p.Bits(), iface.Alias()
+				}
+			}
+		}
+		if name != "" {
+			return name
+		}
+	}
+	g, ok := physical(windows.AF_INET, tun)
+	if !ok {
+		if g, ok = physical(windows.AF_INET6, tun); !ok {
+			return ""
+		}
+	}
+	i, err := g.luid.Interface()
+	if err != nil {
+		return ""
+	}
+	return i.Alias()
+}
+
 // ---- interfaces ----
 
-func tunnelLUID() (winipcfg.LUID, uint32, error) {
+var errMissing = errors.New("the openinit network adapter is missing")
+
+func tunnelLUID() (winipcfg.LUID, uint32, error) { return adapter(Device()) }
+
+func adapter(name string) (winipcfg.LUID, uint32, error) {
 	ifs, err := winipcfg.GetAdaptersAddresses(windows.AF_UNSPEC, winipcfg.GAAFlagIncludeAllInterfaces)
 	if err != nil {
 		return 0, 0, err
 	}
 	for _, i := range ifs {
-		if i.FriendlyName() == Dev {
+		if i.FriendlyName() == name {
 			return i.LUID, max(i.IfIndex, i.IPv6IfIndex), nil
 		}
 	}
-	return 0, 0, errors.New("the openinit network adapter is missing")
+	return 0, 0, errMissing
 }
 
 // physical finds the default gateway outside our tunnel.
@@ -209,7 +263,8 @@ func (p Plan) ApplyRoutes() error { return nil }
 
 func (p Plan) apply() error {
 	tun, tunIndex, err := tunnelLUID()
-	if err != nil {
+	// The adapter of the V2Ray core is gone when the core is.
+	if err != nil && !(p.Down && errors.Is(err, errMissing)) {
 		return err
 	}
 	if p.Down {
@@ -354,7 +409,7 @@ func AddServers(addrs []netip.Addr) error {
 
 func addDirect(addrs []netip.Addr) error {
 	tun, _, err := tunnelLUID()
-	if err != nil {
+	if err != nil && !errors.Is(err, errMissing) {
 		return err
 	}
 	var l []route
@@ -555,7 +610,7 @@ func (p Plan) fillFirewall(s *wf.Session, tun winipcfg.LUID) error {
 	}
 	var own []string
 	if self, err := os.Executable(); err == nil {
-		own = append(own, self)
+		own = append(own, self, filepath.Join(filepath.Dir(self), "mihomo.exe"))
 	}
 	own = append(own, OpenVPN())
 	apps := func(name string, weight uint64, layer wf.LayerID, files []string) error {
@@ -577,13 +632,18 @@ func (p Plan) fillFirewall(s *wf.Session, tun winipcfg.LUID) error {
 			addRule(s, layer, "loopback", weightSelf, wf.ActionPermit,
 				&wf.Match{Field: wf.FieldFlags, Op: wf.MatchTypeFlagsAllSet, Value: wf.ConditionFlagIsLoopback}),
 			// Names must not be asked outside the tunnel, not even at the router.
-			addRule(s, layer, "tunnel", weightSelf, wf.ActionPermit,
-				&wf.Match{Field: wf.FieldIPLocalInterface, Op: wf.MatchTypeEqual, Value: uint64(tun)}),
 			addRule(s, layer, "no DNS leaks", weightNoDNS, wf.ActionBlock,
 				&wf.Match{Field: wf.FieldIPRemotePort, Op: wf.MatchTypeEqual, Value: uint16(53)}),
 			apps("app", weightPermit, layer, p.AppScopes),
 			addRule(s, layer, "block", weightBlock, wf.ActionBlock),
 		); err != nil {
+			return err
+		}
+		if tun == 0 {
+			continue
+		}
+		if err := addRule(s, layer, "tunnel", weightSelf, wf.ActionPermit,
+			&wf.Match{Field: wf.FieldIPLocalInterface, Op: wf.MatchTypeEqual, Value: uint64(tun)}); err != nil {
 			return err
 		}
 	}

@@ -2,8 +2,10 @@
 
 [English](README.md) · فارسی
 
-کلاینت OpenVPN برای لینوکس و ویندوز، با رابط گرافیکی فارسی و انگلیسی و خط فرمان.
+کلاینت OpenVPN و V2Ray برای لینوکس و ویندوز، با رابط گرافیکی فارسی و انگلیسی و خط فرمان.
 
+- **OpenVPN و V2Ray**: فایل `.ovpn`، لینک تکی (VLESS و Reality، VMess، Trojan، Shadowsocks، Hysteria2، TUIC و…) و سابسکریپشن؛ همه‌ی قابلیت‌های پایین برای هر سه کار می‌کند
+- **سابسکریپشن**: به‌روزرسانی خودکار، انتخاب دستی سرور یا سریع‌ترین سرور، تست پینگ همه، نمایش حجم و روز باقی‌مانده
 - **حالت تانل**: کل ترافیک سیستم از VPN، همراه محافظ قطعی (kill switch) و جلوگیری از نشت DNS و IPv6
 - **حالت پروکسی**: فقط یک پورت SOCKS5/HTTP محلی، بدون تغییر مسیر سیستم
 - **اسپلیت تونل**: بر اساس برنامه، دامنه و کشور (سایت‌های ایرانی مستقیم یا از VPN)
@@ -27,6 +29,9 @@ sudo apt install ./openinit_*_amd64.deb
 
 ```
 openinit import my.ovpn            openinit connect
+openinit sub add https://…          openinit add "vless://…"
+openinit servers                   openinit test
+openinit use auto                  openinit sub update
 openinit status                    openinit disconnect
 openinit mode proxy                openinit iran direct
 openinit app direct add firefox    openinit domain vpn add example.com
@@ -47,6 +52,8 @@ openinit logs -f                   openinit help
 
 - اگر مرورگر DNS رمزگذاری‌شده‌ی خودش را داشته باشد، قانون دامنه دور می‌خورد و فقط قانون IP می‌ماند. در مرورگر «Secure DNS» را خاموش کن.
 - سایت‌هایی که پشت یک CDN مشترک‌اند IP یکسان دارند؛ مستقیم کردن یکی ممکن است چند سایت دیگر را هم مستقیم کند.
+- لینک و آدرس سابسکریپشن، کلید سرورت را در خودش دارد؛ مثل رمز با آن رفتار کن.
+- سرورهای V2Ray فقط TCP و UDP را رد می‌کنند: `ping` از داخلشان کار نمی‌کند و UDP به تنظیم سرور بستگی دارد. کانفیگ کامل JSON پشتیبانی نمی‌شود.
 - کانفیگ TAP پشتیبانی نمی‌شود. گزینه‌هایی از فایل که برنامه اجرا می‌کنند (`up`، `plugin` و…) عمداً کنار گذاشته می‌شوند.
 
 راهنمای کامل، معماری و روش ساخت به انگلیسی: [docs/usage.md](docs/usage.md)، [docs/architecture.md](docs/architecture.md)، [CONTRIBUTING.md](CONTRIBUTING.md)

@@ -110,6 +110,26 @@ func (s *Service) ImportProfile(p dbus.Sender, name, config, user, pass string) 
 	})
 }
 
+func (s *Service) AddServers(p dbus.Sender, text, name string) (string, *dbus.Error) {
+	return s.json(p, func() (any, error) { return s.E.AddServers(text, name) })
+}
+
+func (s *Service) AddSubscription(p dbus.Sender, address, name string) (string, *dbus.Error) {
+	return s.json(p, func() (any, error) { return s.E.AddSubscription(address, name) })
+}
+
+func (s *Service) UpdateSubscription(p dbus.Sender, id string) (string, *dbus.Error) {
+	return s.json(p, func() (any, error) { return s.E.UpdateSubscription(id) })
+}
+
+func (s *Service) SelectServer(p dbus.Sender, id, name string) *dbus.Error {
+	return s.do(p, func() error { return s.E.SelectServer(id, name) })
+}
+
+func (s *Service) TestServers(p dbus.Sender, id string) (string, *dbus.Error) {
+	return s.json(p, func() (any, error) { return s.E.TestServers(id) })
+}
+
 func (s *Service) DeleteProfile(p dbus.Sender, id string) *dbus.Error {
 	return s.do(p, func() error { return s.E.DeleteProfile(id) })
 }
@@ -173,6 +193,8 @@ func (s *Service) Changed(kind string) { s.Conn.Emit(Path, Iface+".Changed", kin
 func (s *Service) Export() error {
 	table := map[string]any{"GetState": s.GetState, "GetSettings": s.GetSettings, "GetLogs": s.GetLogs,
 		"ListProfiles": s.ListProfiles, "ImportProfile": s.ImportProfile, "DeleteProfile": s.DeleteProfile,
+		"AddServers": s.AddServers, "AddSubscription": s.AddSubscription, "UpdateSubscription": s.UpdateSubscription,
+		"SelectServer": s.SelectServer, "TestServers": s.TestServers,
 		"RenameProfile": s.RenameProfile, "SetCredentials": s.SetCredentials, "Connect": s.Connect,
 		"Disconnect": s.Disconnect, "SubmitAuth": s.SubmitAuth, "UpdateSettings": s.UpdateSettings,
 		"EditList": s.EditList, "ResolveApp": s.ResolveApp, "StartHotspot": s.StartHotspot,

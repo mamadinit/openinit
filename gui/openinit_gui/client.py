@@ -22,9 +22,14 @@ ERRORS = {
     "config": "This config file is not valid.",
     "hotspot": "The hotspot did not start.",
     "apps": "The app rules could not be applied.",
+    "v2ray": "The connection to the server failed.",
+    "is_subscription": "This is the address of a subscription. Add it as a subscription.",
+    "is_server": "This is the link of a single server. Add it as a single server.",
+    "bad_link": "This link cannot be used.",
+    "bad_subscription": "This address does not lead to a list of servers.",
 }
 # These codes cover many causes, so the original message is shown as well.
-WITH_DETAIL = {"openvpn", "network", "config", "hotspot", "denied", "apps"}
+WITH_DETAIL = {"openvpn", "network", "config", "hotspot", "denied", "apps", "v2ray", "bad_link", "bad_subscription", "download"}
 
 STEPS = {
     "RESOLVE": "Finding the server", "WAIT": "Waiting for the server", "AUTH": "Signing in", "TCP_CONNECT": "Reaching the server",
