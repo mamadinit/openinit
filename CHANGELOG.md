@@ -19,6 +19,11 @@ V2Ray servers, next to OpenVPN and with all the same options.
 - Settings list subscriptions, single servers and OpenVPN configs separately.
 - DNS queries through the VPN fall back to TCP if UDP gets no answer.
 
+### Fixed
+
+- Windows: a connection could stay at "Connecting…" if OpenVPN overlooked a command.
+- Windows: servers and subscriptions in a private network behind a second adapter are reached.
+
 ### Good to know
 
 - The packages are larger, because they include [mihomo](https://github.com/MetaCubeX/mihomo) 1.19.36, the program that connects to V2Ray servers. It is GPLv3, unmodified, and runs as a separate process.
