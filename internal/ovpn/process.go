@@ -57,6 +57,7 @@ type Process struct {
 	pick   func(host string) (string, error)
 	queue  []string // commands; the first one waits for its answer
 	serial int
+	tries  int // how often the first command was sent
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -213,10 +214,25 @@ func (p *Process) transmit() {
 	line := p.queue[0]
 	p.serial++
 	n := p.serial
+	p.tries++
 	p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	fmt.Fprintf(p.conn, "%s\n", line)
-	// Never get stuck on an answer that does not come.
-	time.AfterFunc(3*time.Second, func() { p.answered(n) })
+	time.AfterFunc(2*time.Second, func() { p.unanswered(n) })
+}
+
+// unanswered repeats a command that openvpn overlooked; without "hold release",
+// for example, it would wait forever. To hear it twice does no harm, except for
+// signals. After a few times the next command gets its turn.
+func (p *Process) unanswered(n int) {
+	p.mu.Lock()
+	again := len(p.queue) > 0 && n == p.serial && p.tries < 4 && !strings.HasPrefix(p.queue[0], "signal ")
+	if again {
+		p.transmit()
+	}
+	p.mu.Unlock()
+	if !again {
+		p.answered(n)
+	}
 }
 
 // answered moves on to the next command; n is the one it belongs to, 0 for the
@@ -227,6 +243,7 @@ func (p *Process) answered(n int) {
 	if len(p.queue) == 0 || (n != 0 && n != p.serial) {
 		return
 	}
+	p.tries = 0
 	if p.queue = p.queue[1:]; len(p.queue) > 0 {
 		p.transmit()
 	}

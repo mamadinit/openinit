@@ -416,7 +416,7 @@ Get-NetTCPConnection -LocalPort 9222 -ErrorAction SilentlyContinue | Out-String`
 	text := func() string { return eval("document.body.innerText") }
 	expect("it shows the config", wait(func() bool { return strings.Contains(text(), "Disconnected") && eval("profiles.length") == "1" }, 20*time.Second), text())
 	eval("document.querySelector('.power').click()")
-	expect("its button connects", wait(func() bool { return status().Status == "connected" && strings.Contains(text(), "Connected") }, 30*time.Second), text())
+	expect("its button connects", wait(func() bool { return status().Status == "connected" && strings.Contains(text(), "Connected") }, 30*time.Second), text(), "\n", tail(cli("logs"), 12))
 	checkYes("the VPN works", probe("plain", "http", page))
 	eval("document.querySelectorAll('nav button')[1].click()")
 	expect("the routing page opens", strings.Contains(text(), "Iranian sites"), text())

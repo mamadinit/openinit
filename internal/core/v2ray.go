@@ -27,16 +27,24 @@ func (e *Engine) coreOptions(dir string, src v2ray.Source) (v2ray.Options, error
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.plainAddr == "" {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		// A port has to be free for UDP and TCP, and Windows reserves many of
+		// them for one of the two.
+		var err error
+		for range 50 {
+			var c net.PacketConn
+			if c, err = net.ListenPacket("udp4", "127.0.0.1:0"); err != nil {
+				continue
+			}
+			addr := c.LocalAddr().String()
+			c.Close()
+			if err = e.plain.Listen(addr); err == nil {
+				e.plainAddr = addr
+				break
+			}
+		}
 		if err != nil {
 			return v2ray.Options{}, err
 		}
-		addr := l.Addr().String()
-		l.Close()
-		if err := e.plain.Listen(addr); err != nil {
-			return v2ray.Options{}, err
-		}
-		e.plainAddr = addr
 	}
 	o := v2ray.Options{Binary: e.cfg.V2Ray, Dir: dir, DNS: e.plainAddr, Source: src, Interface: netcfg.Physical(src.Addrs())}
 	if runtime.GOOS == "linux" {
