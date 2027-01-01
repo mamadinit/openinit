@@ -7,8 +7,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -28,6 +31,8 @@ Profiles
   openinit import FILE [--name NAME] [--json]   add an .ovpn, Clash or link file
   openinit add LINK... [--name NAME]            add single V2Ray servers (vless, vmess, trojan, ss,
                                                 hysteria2, tuic, ...); "-" reads the links from input
+  openinit add-proxy socks5|http|https HOST:PORT [--user USER] [--password PASS] [--name NAME]
+                                                add an HTTP or SOCKS5 server by its details
   openinit sub add URL [--name NAME]            add a subscription
   openinit sub update [PROFILE]                 download its servers again (default: all)
   openinit list                                 list profiles
@@ -44,7 +49,7 @@ Connection
   openinit disconnect
   openinit status [--json]
   openinit logs [-f]
-  openinit mode tunnel|proxy                    whole system, or a local SOCKS5/HTTP port
+  openinit mode tunnel|proxy|both               whole system, a SOCKS5/HTTP port, or both at once
 
 Routing
   openinit iran direct|vpn                      Iranian sites: bypass the VPN or not
@@ -53,6 +58,8 @@ Routing
   openinit app direct|vpn add|remove APP        APP is ` + appHelp + `
   openinit domain list
   openinit domain direct|vpn add|remove DOMAIN
+  openinit app|domain direct|vpn add-list FILE  add many, one per line; "-" reads from input
+  openinit app|domain direct|vpn set-list FILE  the same, but replace the list
   openinit update-lists                         download fresh Iran address ranges
 
 Hotspot
@@ -61,7 +68,7 @@ Hotspot
 
 Settings
   openinit settings                             show all settings as JSON
-  openinit set KEY VALUE                        e.g. kill_switch false, proxy_port 1081, auto_connect true
+  openinit set KEY VALUE                        e.g. kill_switch false, proxy_port 1081, proxy_host 0.0.0.0
 ` + platformHelp + `
   openinit version
 `
@@ -139,6 +146,8 @@ func run(args []string) error {
 		return c.importFile(args)
 	case "add", "sub", "servers", "test", "use":
 		return c.v2ray(cmd, args)
+	case "add-proxy":
+		return c.addProxy(args)
 	case "list":
 		return c.list()
 	case "rename", "remove":
@@ -162,15 +171,15 @@ func run(args []string) error {
 	case "logs":
 		return c.logs(arg(0) == "-f")
 	case "mode":
-		if arg(0) != core.ModeTunnel && arg(0) != core.ModeProxy {
+		if arg(0) != core.ModeTunnel && arg(0) != core.ModeProxy && arg(0) != core.ModeBoth {
 			return usageError{}
 		}
 		if err := c.Patch(map[string]any{"mode": arg(0)}); err != nil {
 			return err
 		}
-		if arg(0) == core.ModeProxy {
+		if arg(0) != core.ModeTunnel {
 			s, _ := c.Settings()
-			fmt.Printf("SOCKS5 and HTTP proxy: 127.0.0.1:%d (while connected)\n", s.ProxyPort)
+			fmt.Printf("SOCKS5 and HTTP proxy: %s (while connected)\n", proxyAddress(s.ProxyHost, s.ProxyPort))
 		}
 		return nil
 	case "iran":
@@ -207,7 +216,7 @@ func run(args []string) error {
 			return usageError{}
 		}
 		var v any
-		if json.Unmarshal([]byte(args[1]), &v) != nil {
+		if args[0] == "proxy_host" || json.Unmarshal([]byte(args[1]), &v) != nil {
 			v = args[1]
 		}
 		return c.Patch(map[string]any{args[0]: v})
@@ -296,7 +305,13 @@ func (c cli) lists(kind, way, op, value string) error {
 	}
 	list := map[string]string{"app direct": "exclude_apps", "app vpn": "include_apps",
 		"domain direct": "direct_domains", "domain vpn": "vpn_domains"}[kind+" "+way]
-	if list == "" || (op != "add" && op != "remove") || value == "" {
+	if list == "" || value == "" {
+		return usageError{}
+	}
+	if op == "add-list" || op == "set-list" {
+		return c.manyAtOnce(list, map[string]string{"add-list": "add-list", "set-list": "set"}[op], value)
+	}
+	if op != "add" && op != "remove" {
 		return usageError{}
 	}
 	if kind == "app" {
@@ -316,6 +331,36 @@ func (c cli) lists(kind, way, op, value string) error {
 	}
 	return nil
 }
+
+// manyAtOnce changes a list with the lines of a file.
+func (c cli) manyAtOnce(list, op, file string) error {
+	in := os.Stdin
+	if file != "-" {
+		f, err := os.Open(file)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		in = f
+	}
+	text, err := io.ReadAll(io.LimitReader(in, 2<<20))
+	if err != nil {
+		return err
+	}
+	if err := c.Call("EditList", nil, list, op, string(text)); err != nil {
+		return err
+	}
+	s, err := c.Settings()
+	if err != nil {
+		return err
+	}
+	l := map[string][]string{"exclude_apps": s.ExcludeApps, "include_apps": s.IncludeApps,
+		"direct_domains": s.DirectDomains, "vpn_domains": s.VPNDomains}[list]
+	fmt.Println(len(l), "entries in the list")
+	return nil
+}
+
+func proxyAddress(host string, port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
 
 // watch calls f now and after every change until f says it is done.
 func (c cli) watch(f func(core.State) (bool, error)) error {
@@ -375,8 +420,8 @@ func (c cli) connect(name string) error {
 			} else {
 				fmt.Printf("connected to %s, server %s\n", s.ProfileName, s.Server)
 			}
-			if s.Mode == core.ModeProxy {
-				fmt.Printf("SOCKS5 and HTTP proxy: 127.0.0.1:%d\n", s.ProxyPort)
+			if s.Mode != core.ModeTunnel {
+				fmt.Printf("SOCKS5 and HTTP proxy: %s\n", proxyAddress(s.ProxyHost, s.ProxyPort))
 			}
 			return true, nil
 		case core.NeedAuth:
@@ -479,9 +524,13 @@ func (c cli) status(asJSON bool) error {
 		row("error", s.Error)
 	}
 	row("mode", s.Mode)
-	if s.Mode == core.ModeProxy {
-		row("proxy", fmt.Sprintf("127.0.0.1:%d", s.ProxyPort))
-	} else {
+	if s.Mode != core.ModeTunnel {
+		row("proxy", proxyAddress(s.ProxyHost, s.ProxyPort))
+		for _, a := range s.ProxyLAN {
+			row("", "other devices: "+proxyAddress(a, s.ProxyPort))
+		}
+	}
+	if s.Mode != core.ModeProxy {
 		row("split", set.Split)
 	}
 	row("iran", map[bool]string{true: "direct", false: "vpn"}[set.IranDirect])

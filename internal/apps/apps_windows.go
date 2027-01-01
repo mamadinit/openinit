@@ -37,6 +37,13 @@ func ValidMatcher(m string) error {
 	return fmt.Errorf("%q is not a valid app", m)
 }
 
+func processName(s string) string {
+	if !strings.EqualFold(filepath.Ext(s), ".exe") {
+		s += ".exe"
+	}
+	return s
+}
+
 // Resolve turns a command name or path into a matcher.
 func Resolve(command string) (string, error) {
 	if ValidMatcher(command) == nil && !filepath.IsAbs(command) {

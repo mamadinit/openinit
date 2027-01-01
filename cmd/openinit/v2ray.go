@@ -4,7 +4,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -126,6 +128,44 @@ func (c cli) v2ray(cmd string, args []string) error {
 	return usageError{}
 }
 
+// addProxy adds an HTTP or SOCKS5 server.
+func (c cli) addProxy(args []string) error {
+	fs := flag.NewFlagSet("", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	name, user, pass := fs.String("name", "", ""), fs.String("user", "", ""), fs.String("password", "", "")
+	insecure := fs.Bool("insecure", false, "")
+	var rest []string
+	for len(args) > 0 {
+		if fs.Parse(args) != nil {
+			return usageError{}
+		}
+		if args = fs.Args(); len(args) > 0 {
+			rest, args = append(rest, args[0]), args[1:]
+		}
+	}
+	if len(rest) != 2 {
+		return usageError{}
+	}
+	host, port, err := net.SplitHostPort(rest[1])
+	if err != nil {
+		return fmt.Errorf("write the server as HOST:PORT")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return fmt.Errorf("%q is not a port", port)
+	}
+	s := v2ray.ProxyServer{Type: rest[0], Server: host, Port: n, Username: *user, Password: *pass, Insecure: *insecure}
+	if s.Type == "https" {
+		s.Type, s.TLS = "http", true
+	}
+	p, err := c.SaveProxyServer("", *name, s)
+	if err != nil {
+		return err
+	}
+	added(p)
+	return nil
+}
+
 // findServer accepts a name or an unambiguous part of one.
 func findServer(p core.Profile, q string) (string, error) {
 	var part []string
@@ -205,6 +245,8 @@ func (c cli) printServers(p core.Profile, l []v2ray.Server) error {
 	fmt.Println("chosen:", map[bool]string{true: "the fastest", false: p.Selected}[p.Selected == ""])
 	if p.Total > 0 {
 		fmt.Printf("used:   %s of %s\n", size(p.Used), size(p.Total))
+	} else if p.Usage {
+		fmt.Printf("used:   %s\n", size(p.Used))
 	}
 	if p.Expires > 0 {
 		fmt.Println("until: ", time.Unix(p.Expires, 0).Format("2006-01-02"))

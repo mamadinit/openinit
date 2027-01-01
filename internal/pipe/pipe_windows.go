@@ -189,6 +189,12 @@ func (s *Service) call(r Request) (any, error) {
 			return doc(s.E.AddServers(text, name))
 		}
 		return doc(s.E.AddSubscription(text, name))
+	case "SaveProxyServer":
+		id, name, details := str(0), str(1), str(2)
+		if bad != nil {
+			return nil, bad
+		}
+		return doc(s.E.SaveProxyServer(id, name, details))
 	case "UpdateSubscription":
 		id := str(0)
 		if bad != nil {

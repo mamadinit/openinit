@@ -1,10 +1,13 @@
 package core
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -187,6 +190,59 @@ func (e *Engine) AddServers(text, name string) ([]Profile, error) {
 	return e.addProfiles(out)
 }
 
+// SaveProxyServer adds an HTTP or SOCKS5 server by its details, or changes the
+// one with this id. Changing without a password keeps the old one, unless the
+// username is gone too.
+func (e *Engine) SaveProxyServer(id, name, details string) (Profile, error) {
+	var m v2ray.ProxyServer
+	d := json.NewDecoder(strings.NewReader(details))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&m); err != nil {
+		return Profile{}, fail("invalid", err)
+	}
+	if err := m.Validate(); err != nil {
+		return Profile{}, fail("bad_proxy", err)
+	}
+	p := Profile{ID: newID(), Kind: KindServer}
+	if id != "" {
+		e.op.Lock()
+		defer e.op.Unlock()
+		var err error
+		if p, err = e.store.profile(id); err != nil {
+			return Profile{}, fail("no_profile", err)
+		}
+		if p.Manual == nil {
+			return Profile{}, fail("invalid", errors.New("this profile was not entered by hand"))
+		}
+		e.mu.Lock()
+		busy := e.sess != nil && e.sess.profile.ID == id
+		e.mu.Unlock()
+		if busy {
+			return Profile{}, fail("busy", errors.New("disconnect before changing this server"))
+		}
+		if m.Password == "" && m.Username != "" {
+			m.Password = p.Manual.Password
+		}
+	}
+	if name = clip(name); name == "" {
+		name = net.JoinHostPort(m.Server, strconv.Itoa(m.Port))
+	}
+	src := m.Source(name)
+	servers, err := e.listServers(src)
+	if err != nil {
+		return Profile{}, fail("bad_proxy", err)
+	}
+	p.Name, p.Manual, p.Source, p.Server, p.Servers = name, &m, &src, m.Server, servers
+	if err := e.store.saveProfile(p); err != nil {
+		return Profile{}, fail("internal", err)
+	}
+	e.mu.Lock()
+	delete(e.delays, p.ID)
+	e.mu.Unlock()
+	e.notify("profiles")
+	return p.public(), nil
+}
+
 // addProfiles saves new profiles. A link that is already there is not added again.
 func (e *Engine) addProfiles(l []Profile) ([]Profile, error) {
 	have := e.store.profiles()
@@ -313,12 +369,12 @@ func (e *Engine) fetchInto(p *Profile) (string, error) {
 			var servers []v2ray.Server
 			if servers, err = e.listServers(src); err == nil {
 				p.Source, p.Servers, p.Updated = &src, servers, time.Now().Unix()
-				p.Used, p.Total, p.Expires = quota(head.Get("Subscription-Userinfo"))
+				e.readUsage(p, string(body), head)
 				p.Interval = 24
 				if h, err := strconv.Atoi(head.Get("Profile-Update-Interval")); err == nil && h > 0 {
 					p.Interval = min(h, 24*30)
 				}
-				return title(head), nil
+				return title(cmp.Or(head.Get("Profile-Title"), comment(string(body), "profile-title"))), nil
 			}
 		}
 		last = err
@@ -399,8 +455,66 @@ func quota(h string) (used, total uint64, expires int64) {
 	return
 }
 
-func title(h http.Header) string {
-	t := h.Get("Profile-Title")
+const usageHeader = "Subscription-Userinfo"
+
+// comment finds "#key: value" in a list. Some services write there what others
+// send as a header.
+func comment(body, key string) string {
+	if !strings.Contains(body, key) {
+		body = v2ray.Decode(body)
+	}
+	for l := range strings.Lines(body) {
+		l = strings.TrimSpace(l)
+		if t := strings.TrimLeft(l, "#/ "); t != l {
+			if k, v, ok := strings.Cut(t, ":"); ok && strings.EqualFold(strings.TrimSpace(k), key) {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
+}
+
+// setUsage takes over what the provider says about traffic and time.
+func (p *Profile) setUsage(info string) {
+	p.Usage = info != ""
+	p.Used, p.Total, p.Expires = quota(info)
+}
+
+func (e *Engine) readUsage(p *Profile, body string, head http.Header) {
+	info := cmp.Or(head.Get(usageHeader), comment(body, "subscription-userinfo"))
+	if info == "" {
+		// Some services send it only to programs they know.
+		if _, h, err := e.download(p.URL, "clash.meta"); err == nil {
+			info = h.Get(usageHeader)
+		}
+	}
+	p.setUsage(info)
+}
+
+// refreshUsage brings only the used traffic up to date. Unlike a full update it
+// leaves the servers and the connection alone.
+func (e *Engine) refreshUsage(id string) error {
+	p, err := e.store.profile(id)
+	if err != nil || (!p.Usage && p.Total == 0) {
+		return err
+	}
+	body, head, err := e.download(p.URL, "openinit/"+version.String)
+	if err != nil {
+		return err
+	}
+	e.readUsage(&p, string(body), head)
+	if !p.Usage {
+		return nil // keep the last known numbers
+	}
+	e.op.Lock()
+	defer e.op.Unlock()
+	return e.editProfile(id, func(now *Profile) error {
+		now.Usage, now.Used, now.Total, now.Expires = true, p.Used, p.Total, p.Expires
+		return nil
+	})
+}
+
+func title(t string) string {
 	if b, ok := strings.CutPrefix(t, "base64:"); ok {
 		t = v2ray.Decode(b)
 	}
@@ -420,7 +534,13 @@ func (e *Engine) refreshSubscriptions() {
 			continue
 		}
 		p, err := e.store.profile(id)
-		if err != nil || p.URL == "" || time.Since(time.Unix(p.Updated, 0)) < time.Duration(max(p.Interval, 1))*time.Hour {
+		if err != nil || p.URL == "" {
+			continue
+		}
+		if time.Since(time.Unix(p.Updated, 0)) < time.Duration(max(p.Interval, 1))*time.Hour {
+			if err := e.refreshUsage(id); err != nil {
+				log.Printf("the used traffic could not be read: %v", err)
+			}
 			continue
 		}
 		if _, err := e.UpdateSubscription(id); err != nil {

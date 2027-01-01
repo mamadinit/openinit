@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,26 @@ func effective(c policy.Class, a netip.Addr) policy.Class {
 
 var errPrivate = errors.New("address not allowed")
 
+type remoteKey struct{}
+
+// allowed keeps the proxy, which runs as root, from becoming a way to reach
+// services that only listen on this machine. For another device that means all
+// of our addresses, because a firewall may protect those.
+func allowed(ctx context.Context, a netip.Addr) bool {
+	a = a.Unmap()
+	if a.IsLoopback() || a.IsUnspecified() {
+		return false
+	}
+	if ctx.Value(remoteKey{}) == nil {
+		return true
+	}
+	own, err := net.InterfaceAddrs()
+	return err == nil && !slices.ContainsFunc(own, func(n net.Addr) bool {
+		i, ok := n.(*net.IPNet)
+		return ok && i.IP.Equal(net.IP(a.AsSlice()))
+	})
+}
+
 func (s *Server) dial(ctx context.Context, hostport string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
@@ -120,9 +141,7 @@ func (s *Server) dial(ctx context.Context, hostport string) (net.Conn, error) {
 	}
 	last := errors.New("no address")
 	for _, a := range addrs {
-		// The proxy runs as root; it must not become a way to reach services
-		// that only listen on this machine.
-		if a.IsLoopback() || a.IsUnspecified() {
+		if !allowed(ctx, a) {
 			last = errPrivate
 			continue
 		}
@@ -136,6 +155,9 @@ func (s *Server) dial(ctx context.Context, hostport string) (net.Conn, error) {
 }
 
 func (s *Server) serve(ctx context.Context, c net.Conn) {
+	if a, ok := c.RemoteAddr().(*net.TCPAddr); !ok || !a.IP.IsLoopback() {
+		ctx = context.WithValue(ctx, remoteKey{}, true)
+	}
 	c.SetDeadline(time.Now().Add(20 * time.Second))
 	br := bufio.NewReader(c)
 	b, err := br.Peek(1)
@@ -332,7 +354,7 @@ func appendAddr(b []byte, a netip.AddrPort) []byte {
 
 // associate relays UDP for as long as the control connection stays open.
 func (s *Server) associate(ctx context.Context, c net.Conn, br *bufio.Reader) {
-	local := c.LocalAddr().(*net.TCPAddr)
+	local, peer := c.LocalAddr().(*net.TCPAddr), c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 	in, err := net.ListenUDP("udp", &net.UDPAddr{IP: local.IP})
 	if err != nil {
 		c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
@@ -361,7 +383,7 @@ func (s *Server) associate(ctx context.Context, c net.Conn, br *bufio.Reader) {
 		if err != nil {
 			return
 		}
-		if !client.IsValid() {
+		if !client.IsValid() && from.Addr().Unmap() == peer {
 			client = from
 		}
 		if from != client || n < 4 || buf[2] != 0 { // no fragments
@@ -376,7 +398,7 @@ func (s *Server) associate(ctx context.Context, c net.Conn, br *bufio.Reader) {
 		if !ok {
 			host, port, _ := net.SplitHostPort(target)
 			class, addrs, err := s.Lookup(ctx, host)
-			if err != nil || len(addrs) == 0 || addrs[0].IsLoopback() || addrs[0].IsUnspecified() {
+			if err != nil || len(addrs) == 0 || !allowed(ctx, addrs[0]) {
 				continue
 			}
 			pn, _ := strconv.Atoi(port)

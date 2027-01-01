@@ -114,6 +114,10 @@ func (s *Service) AddServers(p dbus.Sender, text, name string) (string, *dbus.Er
 	return s.json(p, func() (any, error) { return s.E.AddServers(text, name) })
 }
 
+func (s *Service) SaveProxyServer(p dbus.Sender, id, name, details string) (string, *dbus.Error) {
+	return s.json(p, func() (any, error) { return s.E.SaveProxyServer(id, name, details) })
+}
+
 func (s *Service) AddSubscription(p dbus.Sender, address, name string) (string, *dbus.Error) {
 	return s.json(p, func() (any, error) { return s.E.AddSubscription(address, name) })
 }
@@ -193,7 +197,7 @@ func (s *Service) Changed(kind string) { s.Conn.Emit(Path, Iface+".Changed", kin
 func (s *Service) Export() error {
 	table := map[string]any{"GetState": s.GetState, "GetSettings": s.GetSettings, "GetLogs": s.GetLogs,
 		"ListProfiles": s.ListProfiles, "ImportProfile": s.ImportProfile, "DeleteProfile": s.DeleteProfile,
-		"AddServers": s.AddServers, "AddSubscription": s.AddSubscription, "UpdateSubscription": s.UpdateSubscription,
+		"AddServers": s.AddServers, "SaveProxyServer": s.SaveProxyServer, "AddSubscription": s.AddSubscription, "UpdateSubscription": s.UpdateSubscription,
 		"SelectServer": s.SelectServer, "TestServers": s.TestServers,
 		"RenameProfile": s.RenameProfile, "SetCredentials": s.SetCredentials, "Connect": s.Connect,
 		"Disconnect": s.Disconnect, "SubmitAuth": s.SubmitAuth, "UpdateSettings": s.UpdateSettings,

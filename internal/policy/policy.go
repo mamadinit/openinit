@@ -134,6 +134,27 @@ func NormalizeDomain(s string) (string, error) {
 	return a, nil
 }
 
+// ParseDomains reads many domains from a text: one per line, or separated by
+// spaces or commas. Lines that start with # are comments. What is not a domain
+// is returned in bad.
+func ParseDomains(text string) (out, bad []string) {
+	out = []string{}
+	for _, l := range lines(strings.TrimPrefix(text, "\ufeff")) {
+		for _, w := range strings.FieldsFunc(l, func(r rune) bool { return strings.ContainsRune(" \t,;،\"'", r) }) {
+			d := w
+			for _, prefix := range []string{"domain:", "full:"} { // as in V2Ray's rules
+				d = strings.TrimPrefix(d, prefix)
+			}
+			if n, err := NormalizeDomain(d); err == nil {
+				out = append(out, n)
+			} else {
+				bad = append(bad, w)
+			}
+		}
+	}
+	return out, bad
+}
+
 // match reports whether name or one of its parents is in the set, and how
 // many labels matched, so that the more specific rule can win.
 func match(m map[string]bool, name string) int {

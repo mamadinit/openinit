@@ -538,6 +538,7 @@ func Clear() {
 func Cleanup() {
 	Clear()
 	SetSystemDNS(false)
+	AllowIncoming(false)
 }
 
 // Watch calls f when the physical network changes, e.g. after switching Wi-Fi.
@@ -566,6 +567,31 @@ func Watch(f func()) {
 }
 
 // ---- firewall ----
+
+// NoSuchAddress reports that a listener failed because the address does not
+// belong to this computer.
+func NoSuchAddress(err error) bool { return errors.Is(err, windows.WSAEADDRNOTAVAIL) }
+
+const incomingRule = "openinit proxy"
+
+// AllowIncoming lets devices in private networks through Windows Firewall to
+// this program, or stops doing so. Windows never asks on behalf of a service.
+func AllowIncoming(on bool) error {
+	hidden("netsh", "advfirewall", "firewall", "delete", "rule", "name="+incomingRule).Run()
+	if !on {
+		return nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	out, err := hidden("netsh", "advfirewall", "firewall", "add", "rule", "name="+incomingRule, "dir=in", "action=allow",
+		"program="+self, "profile=any", "remoteip=LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
 
 const (
 	weightBlock  = 1

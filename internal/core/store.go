@@ -22,6 +22,7 @@ import (
 const (
 	ModeTunnel  = "tunnel"
 	ModeProxy   = "proxy"
+	ModeBoth    = "both"   // the tunnel, and the proxy port next to it
 	SplitAll    = "all"    // everything uses the VPN except ExcludeApps
 	SplitListed = "listed" // only IncludeApps and VPNDomains use the VPN
 )
@@ -44,6 +45,7 @@ type Settings struct {
 	VPNDomains    []string        `json:"vpn_domains"`
 	VPNDNS        []string        `json:"vpn_dns"`
 	DirectDNS     []string        `json:"direct_dns"`
+	ProxyHost     string          `json:"proxy_host"` // the address the proxy listens on
 	ProxyPort     int             `json:"proxy_port"`
 	Hotspot       HotspotSettings `json:"hotspot"`
 	AutoConnect   bool            `json:"auto_connect"`
@@ -53,7 +55,7 @@ type Settings struct {
 func defaults() Settings {
 	return Settings{Mode: ModeTunnel, KillSwitch: true, IranDirect: true, Split: SplitAll,
 		ExcludeApps: []string{}, IncludeApps: []string{}, DirectDomains: []string{}, VPNDomains: []string{},
-		VPNDNS: []string{}, DirectDNS: []string{}, ProxyPort: 1080,
+		VPNDNS: []string{}, DirectDNS: []string{}, ProxyHost: "127.0.0.1", ProxyPort: 1080,
 		Hotspot: HotspotSettings{SSID: "openinit", Password: randomPassword(), Band: "2.4", ViaVPN: true}}
 }
 
@@ -72,8 +74,8 @@ func randomPassword() string {
 
 // normalize validates user input and brings lists into a canonical form.
 func (s *Settings) normalize() error {
-	if s.Mode != ModeTunnel && s.Mode != ModeProxy {
-		return errors.New("mode must be tunnel or proxy")
+	if !slices.Contains([]string{ModeTunnel, ModeProxy, ModeBoth}, s.Mode) {
+		return errors.New("mode must be tunnel, proxy or both")
 	}
 	if s.Split != SplitAll && s.Split != SplitListed {
 		return errors.New("split must be all or listed")
@@ -81,6 +83,11 @@ func (s *Settings) normalize() error {
 	if s.ProxyPort < 1024 || s.ProxyPort > 65535 {
 		return errors.New("the proxy port must be between 1024 and 65535")
 	}
+	host, err := normalizeHost(s.ProxyHost)
+	if err != nil {
+		return err
+	}
+	s.ProxyHost = host
 	if !slices.Contains([]string{"2.4", "5"}, s.Hotspot.Band) {
 		return errors.New("the hotspot band must be 2.4 or 5")
 	}
@@ -116,6 +123,34 @@ func (s *Settings) normalize() error {
 	return nil
 }
 
+// normalizeHost checks the address the proxy is to listen on.
+func normalizeHost(s string) (string, error) {
+	s = strings.Trim(strings.TrimSpace(s), "[]")
+	if s == "" || strings.EqualFold(s, "localhost") {
+		return "127.0.0.1", nil
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" || a.IsMulticast() {
+		return "", fmt.Errorf("%q is not an address the proxy can listen on; use 127.0.0.1, 0.0.0.0 or an address of this computer", s)
+	}
+	return a.Unmap().String(), nil
+}
+
+// LocalProxy is the address at which programs on this computer reach a proxy
+// that listens on host.
+func LocalProxy(host string) string {
+	if a, err := netip.ParseAddr(host); err != nil || a.IsUnspecified() {
+		return "127.0.0.1"
+	}
+	return host
+}
+
+// Tunnels reports whether the whole system is steered.
+func (s Settings) Tunnels() bool { return s.Mode != ModeProxy }
+
+// Proxies reports whether the proxy port is open while connected.
+func (s Settings) Proxies() bool { return s.Mode != ModeTunnel }
+
 func uniq(l []string) []string {
 	out := []string{}
 	for _, s := range l {
@@ -148,9 +183,12 @@ type Profile struct {
 	Online   bool           `json:"online"`   // the list has an address to update from
 	Updated  int64          `json:"updated,omitempty"`
 	Interval int            `json:"interval,omitempty"` // hours between updates
+	Usage    bool           `json:"usage,omitempty"`    // the provider reports the numbers below
 	Used     uint64         `json:"used,omitempty"`     // bytes, as the provider counts them
 	Total    uint64         `json:"total,omitempty"`
 	Expires  int64          `json:"expires,omitempty"`
+	// Set for an HTTP or SOCKS server whose details were typed in.
+	Manual *v2ray.ProxyServer `json:"manual,omitempty"`
 }
 
 const (
@@ -165,6 +203,11 @@ func (p Profile) public() Profile {
 	p.Config, p.Password, p.KeyPass = "", "", ""
 	p.Online = p.URL != ""
 	p.URL, p.Link, p.Source = "", "", nil
+	if p.Manual != nil {
+		m := *p.Manual
+		p.Saved, m.Password = m.Password != "", ""
+		p.Manual = &m
+	}
 	return p
 }
 

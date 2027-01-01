@@ -4,10 +4,11 @@ package sysproxy
 
 import (
 	"errors"
-	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -100,7 +101,7 @@ func Guard() error {
 		s, err := c.State()
 		if err == nil && s.Mode == core.ModeProxy &&
 			(s.Status == core.Connected || s.Status == core.Reconnecting || s.Status == core.Blocked) {
-			err = apply(s.ProxyPort)
+			err = apply(net.JoinHostPort(core.LocalProxy(s.ProxyHost), strconv.Itoa(s.ProxyPort)))
 		} else {
 			err = revert()
 		}
@@ -115,13 +116,12 @@ func Guard() error {
 	return nil
 }
 
-func apply(port int) error {
+func apply(server string) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, inetKey, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer k.Close()
-	server := fmt.Sprintf("127.0.0.1:%d", port)
 	if v, _, err := k.GetStringValue("ProxyServer"); err == nil && v == server {
 		if on, _, _ := k.GetIntegerValue("ProxyEnable"); on == 1 {
 			return nil

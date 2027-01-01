@@ -66,6 +66,10 @@ add(2021, "trojan", {"clients": [{"password": "pass word"}]}, {"network": "raw",
 add(2022, "shadowsocks", {"method": "aes-256-gcm", "password": "secret", "network": "tcp,udp"}, {},
     "ss://" + base64.urlsafe_b64encode(b"aes-256-gcm:secret").decode().rstrip("=") + f"@{ip}:2022#Shadowsocks")
 
+# Plain proxies, which have no share link.
+inbounds.append({"listen": ip, "port": 2031, "protocol": "socks", "settings": {"auth": "password", "accounts": [{"user": "ali", "pass": "p:w"}], "udp": True, "ip": ip}})
+inbounds.append({"listen": ip, "port": 2032, "protocol": "http", "settings": {"accounts": [{"user": "ali", "pass": "p:w"}]}})
+
 config = {"log": {"loglevel": "warning"}, "inbounds": inbounds,
           # Web sites see this address, which tells the test which way was taken.
           "outbounds": [{"protocol": "freedom", "sendThrough": exit_ip} if exit_ip else {"protocol": "freedom"}]}

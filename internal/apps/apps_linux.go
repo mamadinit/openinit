@@ -36,6 +36,8 @@ func ValidMatcher(m string) error {
 	return fmt.Errorf("%q is not a valid app", m)
 }
 
+func processName(s string) string { return s }
+
 // Resolve turns a command name or path into a matcher.
 func Resolve(command string) (string, error) {
 	if ValidMatcher(command) == nil && !strings.HasPrefix(command, "/") {

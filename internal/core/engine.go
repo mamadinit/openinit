@@ -76,7 +76,9 @@ type State struct {
 	LastProblem string       `json:"last_problem"`
 	OtherVPN    string       `json:"other_vpn"`
 	Auth        *AuthRequest `json:"auth"`
+	ProxyHost   string       `json:"proxy_host"`
 	ProxyPort   int          `json:"proxy_port"`
+	ProxyLAN    []string     `json:"proxy_lan"` // where other devices reach the proxy
 	Hotspot     bool         `json:"hotspot"`
 	HotspotIf   string       `json:"hotspot_if"`
 }
@@ -140,7 +142,8 @@ type Engine struct {
 	plainAddr string
 	delays    map[string]map[string]int // last test, by profile and server
 	proxy     *proxy.Server
-	proxyPort int
+	proxyAddr string // where the proxy listens now
+	proxyOpen bool   // the system's firewall lets other devices in
 	tracker   *apps.Tracker
 	tracking  bool
 }
@@ -160,7 +163,7 @@ func New(c Config) (*Engine, error) {
 		NoIPv6: func(cl policy.Class) bool {
 			e.mu.Lock()
 			defer e.mu.Unlock()
-			return e.sess != nil && !e.sess.ipv6 && (cl == policy.VPN || e.set.Split == SplitAll || e.set.Mode == ModeProxy)
+			return e.sess != nil && !e.sess.ipv6 && (cl == policy.VPN || e.set.Split == SplitAll || !e.set.Tunnels())
 		}}
 	e.proxy = &proxy.Server{Dev: netcfg.Dev, Lookup: e.dns.Lookup}
 	e.tracker = apps.New(apps.Options{Root: c.CgroupRoot, Base: c.CgroupBase, OnChange: e.scopesChanged, Direct: e.isDirect})
@@ -213,11 +216,15 @@ func (e *Engine) setState(f func(s *State)) {
 }
 
 func (e *Engine) State() State {
+	lan := []string{}
+	if s := e.Settings(); s.Proxies() {
+		lan = lanAddrs(s.ProxyHost)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.state
 	s.Mode = e.set.Mode
-	s.ProxyPort = e.set.ProxyPort
+	s.ProxyHost, s.ProxyPort, s.ProxyLAN = e.set.ProxyHost, e.set.ProxyPort, lan
 	if e.hs != nil {
 		s.Hotspot, s.HotspotIf = true, e.hs.Interface()
 	}
@@ -226,6 +233,38 @@ func (e *Engine) State() State {
 		s.Rx, s.Tx = netcfg.Traffic()
 	}
 	return s
+}
+
+// lanAddrs lists the addresses at which other devices can reach a proxy that
+// listens on host, the most likely one first.
+func lanAddrs(host string) []string {
+	out := []string{}
+	a, err := netip.ParseAddr(host)
+	if err != nil || a.IsLoopback() {
+		return out
+	}
+	if !a.IsUnspecified() {
+		return append(out, host)
+	}
+	ifs, _ := net.Interfaces()
+	for _, i := range ifs {
+		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 || strings.HasPrefix(i.Name, "openinit") {
+			continue
+		}
+		addrs, _ := i.Addrs()
+		for _, n := range addrs {
+			if n, ok := n.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+				out = append(out, n.IP.String())
+			}
+		}
+	}
+	// Home networks use 192.168; 172.16 and up mostly belong to virtual machines.
+	rank := func(s string) int {
+		first, _, _ := strings.Cut(s, ".")
+		return slices.Index([]string{"192", "10", "172"}, first)
+	}
+	slices.SortStableFunc(out, func(a, b string) int { return rank(a) - rank(b) })
+	return out[:min(len(out), 3)]
 }
 
 // ---- profiles ----
@@ -337,7 +376,16 @@ func (e *Engine) UpdateSettings(patch string) error {
 	})
 }
 
-// EditList adds or removes one entry of a list setting.
+func without(l, gone []string) []string {
+	set := make(map[string]bool, len(gone))
+	for _, x := range gone {
+		set[x] = true
+	}
+	return slices.DeleteFunc(l, func(x string) bool { return set[x] })
+}
+
+// EditList changes a list setting. "add" and "remove" take one entry, "add-list"
+// and "set" a text with many; "set" replaces what was there.
 func (e *Engine) EditList(list, op, value string) error {
 	return e.changeSettings(func(s *Settings) error {
 		lists := map[string]*[]string{"exclude_apps": &s.ExcludeApps, "include_apps": &s.IncludeApps,
@@ -345,6 +393,31 @@ func (e *Engine) EditList(list, op, value string) error {
 		l := lists[list]
 		if l == nil {
 			return errors.New("unknown list " + list)
+		}
+		if op == "set" || op == "add-list" {
+			parse := apps.ParseList
+			if strings.HasSuffix(list, "_domains") {
+				parse = policy.ParseDomains
+			}
+			values, bad := parse(value)
+			if len(bad) > 0 {
+				more := ""
+				if len(bad) > 5 {
+					more = fmt.Sprintf(" and %d more", len(bad)-5)
+				}
+				return &Error{"bad_list", "not valid: " + strings.Join(bad[:min(len(bad), 5)], ", ") + more}
+			}
+			// A domain in both lists would be ambiguous.
+			other := map[string]*[]string{"direct_domains": &s.VPNDomains, "vpn_domains": &s.DirectDomains}[list]
+			if other != nil {
+				*other = without(*other, values)
+			}
+			if op == "set" {
+				*l = values
+			} else {
+				*l = append(*l, values...)
+			}
+			return nil
 		}
 		if strings.HasSuffix(list, "_domains") {
 			n, err := policy.NormalizeDomain(value)
@@ -381,6 +454,9 @@ func (e *Engine) changeSettings(f func(*Settings) error) error {
 	s := e.Settings()
 	old := e.Settings()
 	if err := f(&s); err != nil {
+		if ce := (*Error)(nil); errors.As(err, &ce) {
+			return err
+		}
 		return fail("invalid", err)
 	}
 	if err := s.normalize(); err != nil {
@@ -678,7 +754,11 @@ func (e *Engine) connected(s *session, ev ovpn.Event) {
 		return
 	}
 	if err := e.converge(); err != nil {
-		e.abort(s, "network", err)
+		code, ce := "network", (*Error)(nil)
+		if errors.As(err, &ce) {
+			code = ce.Code
+		}
+		e.abort(s, code, err)
 		return
 	}
 	v2 := s.profile.Kind != KindOpenVPN
@@ -879,7 +959,7 @@ func (e *Engine) plan() netcfg.Plan {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.sess
-	p := netcfg.Plan{Dev: netcfg.Dev, Tunnel: e.set.Mode == ModeTunnel, OnlyListed: e.set.Split == SplitListed, IPv6: s.ipv6,
+	p := netcfg.Plan{Dev: netcfg.Dev, Tunnel: e.set.Tunnels(), OnlyListed: e.set.Split == SplitListed, IPv6: s.ipv6,
 		DirectNets: slices.Concat(e.pol.Iran4, e.pol.Iran6, s.direct), VPNNets: s.vpnNets, ExtraNets: s.extra,
 		Gateway4: s.gateway4, Gateway6: s.gateway6,
 		AppScopes: e.scopes}
@@ -927,16 +1007,24 @@ func (e *Engine) converge() error {
 		}
 	}
 
-	if p.Tunnel || set.Mode != ModeProxy {
-		e.proxy.Stop()
-		e.proxyPort = 0
-	} else if e.proxyPort != set.ProxyPort {
-		e.proxy.Stop()
-		e.proxyPort = 0
-		if err := e.proxy.Start(fmt.Sprintf("127.0.0.1:%d", set.ProxyPort)); err != nil {
-			return fail("proxy_port", err)
+	if addr := net.JoinHostPort(set.ProxyHost, strconv.Itoa(set.ProxyPort)); !set.Proxies() {
+		e.stopProxy()
+	} else if e.proxyAddr != addr {
+		e.stopProxy()
+		if err := e.proxy.Start(addr); err != nil {
+			code := "proxy_port"
+			if netcfg.NoSuchAddress(err) {
+				code = "proxy_host"
+			}
+			return fail(code, err)
 		}
-		e.proxyPort = set.ProxyPort
+		e.proxyAddr = addr
+		if a, err := netip.ParseAddr(set.ProxyHost); err == nil && !a.IsLoopback() {
+			e.proxyOpen = true
+			if err := netcfg.AllowIncoming(true); err != nil {
+				e.logf("other devices may not reach the proxy, the system's firewall could not be opened: %v", err)
+			}
+		}
 	}
 
 	if err := p.Apply(); err != nil {
@@ -980,6 +1068,15 @@ func (e *Engine) converge() error {
 		}
 	}
 	return nil
+}
+
+func (e *Engine) stopProxy() {
+	e.proxy.Stop()
+	e.proxyAddr = ""
+	if e.proxyOpen {
+		e.proxyOpen = false
+		netcfg.AllowIncoming(false)
+	}
 }
 
 func (e *Engine) scopesChanged(scopes []string) {
@@ -1026,8 +1123,7 @@ func (e *Engine) teardown() {
 		e.tracker.Stop()
 		e.tracking = false
 	}
-	e.proxy.Stop()
-	e.proxyPort = 0
+	e.stopProxy()
 	netcfg.Clear()
 	e.mu.Lock()
 	e.applied, e.scopes = nil, nil

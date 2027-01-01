@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -46,6 +47,16 @@ func (c Client) ImportText(name, text string) (Imported, error) {
 func (c Client) AddServers(text, name string) ([]core.Profile, error) {
 	var l []core.Profile
 	return l, c.JSON("AddServers", &l, text, name)
+}
+
+// SaveProxyServer adds an HTTP or SOCKS5 server, or changes the one with this id.
+func (c Client) SaveProxyServer(id, name string, s v2ray.ProxyServer) (core.Profile, error) {
+	var p core.Profile
+	b, err := json.Marshal(s)
+	if err != nil {
+		return p, err
+	}
+	return p, c.JSON("SaveProxyServer", &p, id, name, string(b))
 }
 
 // AddSubscription adds a list of servers by its address.

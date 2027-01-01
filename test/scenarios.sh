@@ -332,6 +332,41 @@ X
 	clean "disconnect"
 	is "proxy is closed" error "$(get -x socks5h://127.0.0.1:1081 http://foreign.com)"
 	;;
+both)
+	openinit mode both >/dev/null
+	connect >/dev/null || exit 1
+	S="-x socks5h://127.0.0.1:1080" L=http://192.168.50.2:1080
+	is "the system uses the VPN" $VPN "$(get http://foreign.com)"
+	is "and so does the proxy" "$VPN $VPN" "$(get $S http://foreign.com) $(get -x http://127.0.0.1:1080 http://foreign.com)"
+	is "Iranian sites are direct in both" "$DIRECT $DIRECT" "$(get http://cdn.ir) $(get $S http://cdn.ir)"
+	other() { $IN curl -s -m 5 -x $L "$@" || echo error; }
+	is "other devices cannot use the proxy" error "$(other http://foreign.com)"
+	openinit set proxy_host 0.0.0.0
+	is "other devices can after changing the host" $VPN "$(other http://foreign.com)"
+	is "this computer still can" $VPN "$(get $S http://foreign.com)"
+	is "the address for other devices is shown" "['192.168.50.2']" "$(status proxy_lan)"
+	python3 -m http.server 8000 --directory /run/netns >/dev/null 2>&1 & sleep 0.6
+	is "other devices do not get at local services" "openinit: address not allowed" "$(other http://192.168.50.2:8000/)"
+	openinit set proxy_host 192.168.50.2
+	is "one address as host" "$VPN error" "$(other http://foreign.com) $(get $S http://foreign.com)"
+	is "an address of another computer is refused" 1 "$(openinit set proxy_host 192.168.50.77 2>/dev/null; echo $?)"
+	is "a name is refused" 1 "$(openinit set proxy_host example.com 2>/dev/null; echo $?)"
+	is "and the old host keeps working" $VPN "$(other http://foreign.com)"
+	openinit set proxy_host 127.0.0.1
+	openinit split listed
+	is "listed only: the proxy still uses the VPN" "$DIRECT $VPN" "$(get http://foreign.com) $(get $S http://foreign.com)"
+	openinit split all
+	printf '# sites\nhttps://listed.com/x, www.other.com\n' | openinit domain direct add-list - >/dev/null
+	is "a list of sites" "$DIRECT $DIRECT" "$(get http://listed.com) $(get $S http://listed.com)"
+	is "a wrong line is refused" 1 "$(printf 'a.com\n***\n' | openinit domain direct set-list - >/dev/null 2>&1; echo $?)"
+	openinit mode tunnel
+	is "tunnel only: the proxy is closed" "$VPN error" "$(get http://foreign.com) $(get $S http://foreign.com)"
+	openinit mode both >/dev/null
+	pkill -9 -f "openvpn --config /run/openinit"; until_ is_status blocked
+	is "kill switch holds both back" "error error" "$(get -m 2 http://93.184.216.34) $(curl -sf -m 5 $S http://foreign.com || echo error)"
+	openinit disconnect
+	clean "disconnect"
+	;;
 auth)
 	call() { busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 "$@"; }
 	id=$(openinit list | awk '{print $NF}')
@@ -370,6 +405,24 @@ v2ray-links)
 		is "refused: $l" 1 "$(openinit add "$l" >/dev/null 2>&1; echo $?)"
 	done
 	;;
+v2ray-manual)
+	openinit add-proxy socks5 198.51.100.1:2031 --user ali --password p:w --name socks
+	openinit add-proxy http 198.51.100.1:2032 --user ali --password p:w --name http
+	openinit add-proxy http 198.51.100.1:2032 --user ali --password wrong --name wrong
+	is "three servers" 3 "$(openinit list | wc -l)"
+	is "the password is not revealed" "" "$(busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 ListProfiles | grep -o 'p:w')"
+	is "test" "1 1" "$(openinit test socks | grep -c ' ms$') $(openinit test wrong | grep -c 'no answer')"
+	for p in socks http; do
+		connect $p >/dev/null
+		is "$p" "$VPN $DIRECT" "$(get http://foreign.com) $(get http://site.ir)"
+	done
+	is "cannot be changed while in use" busy "$(busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 SaveProxyServer sss "$(openinit list | awk '$2 == "http" {print $NF}')" http '{"type":"http","server":"a","port":1}' 2>&1 | grep -q 'disconnect before' && echo busy)"
+	for a in "ftp 1.2.3.4:1" "http 1.2.3.4" "http 1.2.3.4:99999"; do
+		is "refused: $a" 1 "$(openinit add-proxy $a >/dev/null 2>&1; echo $?)"
+	done
+	openinit disconnect
+	clean "disconnect"
+	;;
 v2ray-long)
 	# Public lists are long and mostly dead.
 	{ for i in $(seq 400); do [ $i = 200 ] && sed -n '1p;4p' $dir/links.txt; echo "vless://b831381d-6324-4d53-ad4f-8cda48b30811@198.51.100.$((i % 250 + 2)):443?type=tcp#Dead$i"; done; } >$dir/sub.txt
@@ -386,6 +439,7 @@ v2ray)
 	is "a server link is not a subscription" 1 "$(openinit sub add "$(head -1 $dir/links.txt)" >/dev/null 2>&1; echo $?)"
 	is "the address is not revealed" "" "$( (openinit list; busctl --address=$DBUS_SYSTEM_BUS_ADDRESS call org.openinit.Daemon /org/openinit/Daemon org.openinit.Daemon1 ListProfiles) | grep -o 'secret\|vless:')"
 	is "stored files are private" "600" "$(stat -c %a $dir/state/profiles/*.json)"
+	is "the used traffic is shown" "used:   2.0 GiB of 10.0 GiB" "$(openinit servers | grep used)"
 	openinit test >$dir/test; sed 's/^/  | /' $dir/test
 	is "test: four servers answer" 4 "$(grep -c ' ms$' $dir/test)"
 	is "test: two do not" 2 "$(grep -c 'no answer' $dir/test)"

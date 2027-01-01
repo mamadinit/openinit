@@ -1,6 +1,7 @@
 package netcfg
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // DNSListen returns where the DNS forwarder has to listen. Only the first
@@ -16,6 +18,14 @@ import (
 func DNSListen() []string {
 	return []string{fmt.Sprintf("127.0.0.1:%d", DNSPort), fmt.Sprintf("[::1]:%d", DNSPort)}
 }
+
+// NoSuchAddress reports that a listener failed because the address does not
+// belong to this computer.
+func NoSuchAddress(err error) bool { return errors.Is(err, syscall.EADDRNOTAVAIL) }
+
+// AllowIncoming has nothing to do here: our table does not filter incoming
+// connections, and a firewall that the user set up is theirs to change.
+func AllowIncoming(bool) error { return nil }
 
 var resolvedSet bool
 

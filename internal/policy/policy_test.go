@@ -2,6 +2,7 @@ package policy
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -53,5 +54,15 @@ func TestNormalizeDomain(t *testing.T) {
 func TestParsePrefixesRejectsWideRanges(t *testing.T) {
 	if _, err := ParsePrefixes("0.0.0.0/0\n", true); err == nil {
 		t.Error("accepted 0.0.0.0/0")
+	}
+}
+
+func TestParseDomains(t *testing.T) {
+	out, bad := ParseDomains("\ufeff# sites\nhttps://A.example/x\n*.b.example, c.example;d.example\te.example\n\n\"f.example\"\ndomain:g.example full:h.example\r\n")
+	if want := []string{"a.example", "b.example", "c.example", "d.example", "e.example", "f.example", "g.example", "h.example"}; !slices.Equal(out, want) || bad != nil {
+		t.Errorf("got %v, bad %v", out, bad)
+	}
+	if out, bad = ParseDomains("ok.example\n***"); len(out) != 1 || !slices.Equal(bad, []string{"***"}) {
+		t.Errorf("got %v, bad %v", out, bad)
 	}
 }

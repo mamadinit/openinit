@@ -2,6 +2,7 @@ package apps
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -59,5 +60,16 @@ func TestPacket(t *testing.T) {
 	}
 	for n := range 40 {
 		parse(v6[:n]) // must not panic
+	}
+}
+
+func TestParseList(t *testing.T) {
+	out, bad := ParseList("# games\r\nchrome.exe, Telegram ; \"My App.exe\"\r\nC:\\Games\\a, b\\game.exe\r\n\"D:\\x\\y.exe\"\r\ndir:C:\\Games\r\nname:z.exe\r\n")
+	want := []string{"name:chrome.exe", "name:Telegram.exe", "name:My App.exe", `C:\Games\a, b\game.exe`, `D:\x\y.exe`, `dir:C:\Games`, "name:z.exe"}
+	if !slices.Equal(out, want) || bad != nil {
+		t.Errorf("got %q, bad %q", out, bad)
+	}
+	if out, bad = ParseList("ok.exe\nC:\\a\\read.txt\nx\\y.exe\n"); len(out) != 1 || len(bad) != 2 {
+		t.Errorf("got %q, bad %q", out, bad)
 	}
 }
