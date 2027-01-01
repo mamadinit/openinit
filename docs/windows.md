@@ -14,6 +14,7 @@ The Windows version is a **beta**. Every change is tested on Windows Server 2025
 | Network adapter **openinit** | a TAP adapter of its own |
 | [mihomo](https://github.com/MetaCubeX/mihomo) 1.19.36 | connects to V2Ray servers. Its adapter **openinit-v2ray** exists only while connected |
 | [WinDivert](https://reqrypt.org/windivert.html) 2.2.2 | loaded only while a rule for an app is active |
+| Firewall rule **openinit proxy** | only while the proxy is open to other devices; allows private addresses |
 | `C:\ProgramData\openinit` | your configs and settings, readable by administrators only |
 
 The window needs the Microsoft Edge WebView2 Runtime. Windows 11 has it and so do most Windows 10 machines; if not, [get it from Microsoft](https://aka.ms/webview2).
@@ -29,6 +30,10 @@ Get-FileHash .\openinit-*-setup.exe
 **Antivirus and mihomo.** Some scanners distrust every proxy program. The file is the unmodified one from the mihomo project; `packaging/windows/build.ps1` has its address and hash.
 
 **Antivirus and WinDivert.** Windows cannot route single programs by itself, so openinit uses WinDivert to redirect their packets. The driver is open source and signed, but malware has used it too, so some scanners report it as a "hacktool", and some games' anti-cheat systems refuse to run next to it. Without app rules it is never loaded.
+
+## The icon next to the clock
+
+The window's close button hides it there; the VPN and the window keep running. Click the icon to open the window again, or right-click it for *Connect*, *Disconnect* and *Exit*. Windows may keep new icons behind the **^** arrow; drag it out to always see it.
 
 ## Differences from Linux
 

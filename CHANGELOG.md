@@ -2,6 +2,27 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.3.0
+
+### Added
+
+- **Tunnel and proxy at the same time**: the new mode *Both* sends the whole system through the VPN and opens the SOCKS5/HTTP port as well.
+- **Proxy host**: the proxy can listen on `0.0.0.0` or any address of the computer, so that other devices can use it. The window shows the address to enter there. The proxy has no password, so only do this in a network you trust.
+- **HTTP and SOCKS5 servers** can be entered by hand, with username, password and TLS, and edited later.
+- **Used traffic** of subscriptions, with a bar, on the home page, in the settings and in the server list. Also for plans without a limit. It depends on the provider reporting it.
+- **Lists for split tunneling**: paste or edit many process names or sites at once.
+- **Icon next to the clock** on Windows, with *Connect*, *Disconnect* and *Exit*.
+- **Contact the developer**, in the settings.
+- New commands: `openinit mode both`, `add-proxy`, and `add-list` and `set-list` for apps and domains.
+
+### Changed
+
+- The window's close button hides the window on Windows and minimizes it on Linux. To close openinit, use *Settings → Exit openinit*.
+
+### Security
+
+- A device that uses the proxy over the network cannot reach programs that only listen on this computer.
+
 ## 1.2.0
 
 V2Ray servers, next to OpenVPN and with all the same options.

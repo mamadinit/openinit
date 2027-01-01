@@ -1,5 +1,5 @@
 # Builds the Windows installer: dist\openinit-<version>-windows-x64-setup.exe
-# Needs Go and Inno Setup 6. usage: build.ps1 [-Version 1.2.0]
+# Needs Go and Inno Setup 6. usage: build.ps1 [-Version 1.3.0]
 param([string]$Version = "0.0.0")
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"

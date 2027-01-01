@@ -17,10 +17,11 @@ Give openinit an `.ovpn` file, a V2Ray link or a subscription, and press one but
 ## Features
 
 - **OpenVPN and V2Ray.** `.ovpn` files, single links (VLESS with Reality, VMess, Trojan, Shadowsocks, Hysteria2, TUIC and more) and subscriptions that update themselves. Everything below works the same for all of them.
-- **Subscriptions done properly**: pick a server or let openinit use the fastest one, test them all at once, see the traffic and days you have left.
-- **Split tunneling** by app, by domain and by country. Exempt a few apps, or send only a few through the VPN.
+- **HTTP and SOCKS5 servers** entered by hand: address, port, username and password.
+- **Subscriptions done properly**: pick a server or let openinit use the fastest one, test them all at once, see the traffic you have used and the traffic and days you have left.
+- **Split tunneling** by app, by domain and by country. Exempt a few apps, or send only a few through the VPN. Add entries one by one or paste a whole list.
 - **Iranian sites, direct or not**, with one switch. Covers `.ir`, well-known domains and every address range registered in Iran.
-- **Tunnel mode** for the whole system, or **proxy mode**: a local SOCKS5 and HTTP port that leaves the system's routing alone.
+- **Tunnel mode** for the whole system, or **proxy mode**: a local SOCKS5 and HTTP port that leaves the system's routing alone. Or **both at once**. The proxy can also serve other devices in your network.
 - **Hotspot** that shares the VPN over Wi-Fi, with a QR code for phones.
 - **Kill switch and leak protection** for IPv4, IPv6 and DNS.
 - **A window and a command line** that do the same things. The window speaks English and Persian.
@@ -71,9 +72,11 @@ openinit connect
 openinit iran direct                    # Iranian sites bypass the VPN
 openinit app direct add firefox         # so does Firefox
 openinit domain vpn add example.com     # this site always uses the VPN
-openinit mode proxy                     # only a local SOCKS5/HTTP port
+openinit mode proxy                     # only a local SOCKS5/HTTP port; "both" for tunnel and port
 openinit status
 ```
+
+The window's close button only hides it: next to the clock on Windows, minimized on Linux. To close it completely, use **Settings → Exit openinit**.
 
 The [user guide](docs/usage.md) covers every command, how rules are ranked, and what to do when something does not work.
 
@@ -93,6 +96,13 @@ A small privileged service runs `openvpn`, or [mihomo](https://github.com/MetaCu
 ## Contributing
 
 Bug reports, translations and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to build and test; the full Linux test suite runs without root and without touching your network. Please report security problems [privately](SECURITY.md).
+
+## Contact the developer
+
+Developed by **mamadinit**.
+
+- Telegram: [@mamadinit](https://t.me/mamadinit)
+- Project: [github.com/mamadinit/openinit](https://github.com/mamadinit/openinit)
 
 ## License
 

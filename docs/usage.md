@@ -33,6 +33,7 @@ Single servers and subscriptions are separate things, in the window and here.
 
 ```text
 openinit add LINK... [--name NAME]    add single servers; "-" reads the links from standard input
+openinit add-proxy socks5|http|https HOST:PORT [--user USER] [--password PASS] [--name NAME]
 openinit sub add URL [--name NAME]    add a subscription
 openinit sub update [NAME]            download its servers again; without a name: all subscriptions
 openinit servers [NAME]               list the servers of a subscription
@@ -42,7 +43,11 @@ openinit use [NAME] SERVER|auto       choose a server, or always the fastest
 
 **Links** start with `vless://`, `vmess://`, `trojan://`, `ss://`, `ssr://`, `hysteria2://`, `tuic://` or `anytls://`. Put them in quotes, because they contain characters that the shell reads. Each link becomes a config of its own.
 
+**HTTP and SOCKS5 servers** have no link, so you enter their details: in the window with *+ → HTTP or SOCKS server*, or with `add-proxy`. `https` means an HTTP proxy that is reached through TLS. They can be edited later, while they are not in use. Plain HTTP and SOCKS5 do not encrypt anything themselves, so whoever sits between you and the server sees what an ordinary connection would show.
+
 **Subscriptions** can be a list of links, plain or in base64, or a Clash file. The one you are connected to is updated in the background, as often as the provider asks for or once a day, through the VPN if possible. If you chose a server that disappears from the list, the fastest one takes over. With *the fastest*, openinit keeps comparing the servers and moves to a clearly better one.
+
+The **traffic you have used** is shown with each subscription, together with what is left and when it ends, if the provider reports it. While connected it is read again every 20 minutes.
 
 Only the servers of a Clash file are used. Its rules are ignored, because openinit's own rules decide what uses the VPN.
 
@@ -67,6 +72,8 @@ openinit app direct|vpn add|remove APP
 openinit app list
 openinit domain direct|vpn add|remove DOMAIN
 openinit domain list
+openinit app|domain direct|vpn add-list FILE     add many at once; "-" reads from standard input
+openinit app|domain direct|vpn set-list FILE     the same, but replace the list
 openinit update-lists                 download fresh Iranian address ranges
 ```
 
@@ -83,6 +90,8 @@ An **app** is written as:
 
 A **domain** includes its subdomains.
 
+A **list** has one entry per line; lines that start with `#` are ignored. Domains may also be separated by commas or spaces. In an app list, a plain name such as `chrome.exe` or `firefox` matches every program with that file name, whether it is installed yet or not. In the window, the list button next to each heading opens the same as text. If an entry is not valid, it is named and nothing is changed.
+
 ### Which rule wins
 
 1. An app on the *direct* list always goes directly.
@@ -95,12 +104,29 @@ Your local network (router, printer) is always direct. New rules apply to new co
 ## Proxy mode
 
 ```bash
-openinit mode proxy     # and back: openinit mode tunnel
+openinit mode proxy     # only the proxy
+openinit mode both      # the tunnel for the whole system, and the proxy next to it
+openinit mode tunnel    # only the tunnel
 ```
 
 The system's routing stays as it is. Programs use the VPN if you point them at `127.0.0.1:1080`, which speaks SOCKS5 (with UDP) and HTTP. The country and domain rules still apply inside the proxy. App rules do not.
 
-The window can also set the system proxy for you: GNOME's on Linux, the Windows one on Windows. It is restored when the VPN stops. On Windows the command is `openinit system-proxy on|off`.
+With `both`, the whole system uses the tunnel with all its rules, and the proxy port is open as well. That is useful for other devices, or with `split listed`: only what you list and what uses the proxy goes through the VPN.
+
+### Other devices
+
+The proxy listens on `127.0.0.1`, which only this computer can reach. Another host opens it to others:
+
+```bash
+openinit set proxy_host 0.0.0.0         # every network this computer is in
+openinit set proxy_host 192.168.1.5     # only the one with this address of the computer
+```
+
+The address to enter on the other device is shown on the home page and in `openinit status`. **The proxy has no password**, so everyone in that network can use your VPN. Do not do this in a public network. Other devices cannot reach programs on this computer through it. On Windows, openinit allows it in the Windows firewall for private addresses only; on Linux, open the port yourself if you use a firewall.
+
+### System proxy
+
+In proxy mode the window can also set the system proxy for you: GNOME's on Linux, the Windows one on Windows. It is restored when the VPN stops. On Windows the command is `openinit system-proxy on|off`.
 
 ## Hotspot
 
@@ -123,11 +149,17 @@ Without options the saved name and password are used. *Connected devices use the
 |---|---|---|
 | `kill_switch` | `true` | if the VPN ends unexpectedly, keep traffic that should use it blocked |
 | `auto_connect` | `false` | use the last config when the computer starts |
-| `proxy_port` | `1080` | port of proxy mode |
+| `mode` | `tunnel` | `tunnel`, `proxy` or `both` |
+| `proxy_host` | `127.0.0.1` | the address of this computer where the proxy listens; `0.0.0.0` for all |
+| `proxy_port` | `1080` | port of the proxy |
 | `vpn_dns` | `[]` | name servers for VPN traffic; empty means those of the VPN, or 1.1.1.1 and 8.8.8.8 for V2Ray servers |
 | `direct_dns` | `[]` | name servers for direct traffic; empty means those of your network |
 
 Lists are JSON: `openinit set vpn_dns '["9.9.9.9"]'`.
+
+### Closing the window
+
+The close button does not end openinit. On Windows the window moves to an icon next to the clock, which also has *Connect*, *Disconnect* and *Exit* in its menu. On Linux it is minimized. *Settings → Exit openinit* closes it completely and asks whether the VPN should stay on.
 
 ## Troubleshooting
 

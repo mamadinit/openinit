@@ -56,6 +56,7 @@ Address rules go straight into the routing setup. Domain rules need DNS: all loo
 | Apps | WinDivert reflects TCP connections of matched programs to a local listener that dials out on the other interface; UDP is relayed the same way |
 | DNS | a name resolution policy (NRPT) for all names points at the forwarder on 127.77.0.53 |
 | Leak guard | a dynamic Windows Filtering Platform session blocks new connections outside the tunnel, except to exempt addresses. Windows removes it if the service dies |
+| Proxy for other devices | the proxy checks that a remote client does not reach for this computer's own addresses; a firewall rule lets in private addresses only |
 | Our own sockets | are bound to an interface with `IP_UNICAST_IF` |
 | Hotspot | Mobile Hotspot, with Internet Connection Sharing pointed at the tunnel |
 | Access control | named pipe below `ProtectedPrefix\Administrators`; users at the machine are allowed, the network is not |

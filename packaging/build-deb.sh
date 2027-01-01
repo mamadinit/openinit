@@ -2,7 +2,7 @@
 # Builds dist/openinit_VERSION_ARCH.deb. Needs Go and dpkg-deb, not root.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=${VERSION:-1.2.0}
+version=${VERSION:-1.3.0}
 arch=$(dpkg --print-architecture)
 [ "$arch" = amd64 ] || { echo "only amd64 is supported for now: packaging/fetch.sh has no V2Ray core for $arch" >&2; exit 1; }
 root=$(mktemp -d)
