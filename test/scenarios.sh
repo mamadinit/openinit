@@ -17,6 +17,7 @@ connect() { # gives up early, so that a broken build fails fast
 get() { curl -4 -s -m 5 "$@" 2>/dev/null || echo "error"; }
 until_() { for _ in $(seq 50); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 status() { openinit status --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["'"$1"'"])'; }
+last() { [ "$(tail -1 $dir/ex)" = $1 ]; } # what the looping app saw
 is_status() { [ "$(status status)" = "$1" ]; }
 
 VPN=10.8.0.2 DIRECT=192.168.50.2
@@ -25,6 +26,8 @@ IN="ip netns exec inet"
 mount -t tmpfs tmpfs /run
 mkdir -p /run/netns /run/systemd/resolve
 echo "nameserver 192.168.50.1" | tee /run/systemd/resolve/{resolv,stub-resolv}.conf >/dev/null
+# Usually a link to the above. Some machines have a file of their own there.
+[ -L /etc/resolv.conf ] || mount --bind /run/systemd/resolve/resolv.conf /etc/resolv.conf
 ip link set lo up
 ip netns add inet
 ip link add eth0 type veth peer name eth0 netns inet
@@ -284,19 +287,20 @@ apps)
 	connect >/dev/null || exit 1
 	is "app is not special yet" $VPN "$(my http://foreign.com)"
 	openinit app direct add /run/app/myapp >/dev/null
-	# A long-running app: retries every 0.2 s from one process.
-	loop() { bash -c 'exec -a x /run/app/myapp -s -m 20 -H "Connection: close" "http://93.184.216.34/[1-90]" -w "\n" --rate 5/s' >$1 & }
+	# A long-running app: a new connection every 0.2 s from one process. One that
+	# is open while the rules change may hang, so each gets only a second.
+	loop() { bash -c 'exec -a x /run/app/myapp -s -m 1 -H "Connection: close" "http://93.184.216.34/[1-90]" -w "\n" --rate 5/s' >$1 & }
 	loop $dir/ex; sleep 4
 	is "excluded app goes direct" $DIRECT "$(tail -1 $dir/ex)"
 	is "excluded from early on" 0 "$(sed 1,12d $dir/ex | grep -c $VPN)"
 	is "other programs stay on the VPN" $VPN "$(get http://foreign.com)"
 	openinit app direct remove /run/app/myapp >/dev/null
-	sleep 1
+	until_ last $VPN
 	is "removing the rule works on a running app" $VPN "$(tail -1 $dir/ex)"
 
 	openinit split listed
 	openinit app vpn add /run/app/myapp >/dev/null
-	sleep 1.5
+	sleep 1.5; until_ last $VPN
 	is "listed only: other programs are direct" $DIRECT "$(get http://foreign.com)"
 	is "listed only: the app uses the VPN" $VPN "$(tail -1 $dir/ex)"
 	openinit domain vpn add listed.com >/dev/null
@@ -470,11 +474,11 @@ u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.settimeout(4);u.sendto(b"hi"
 	is "proxy mode" "$DIRECT $VPN" "$(get http://foreign.com) $(get -x socks5h://127.0.0.1:1080 http://foreign.com)"
 	openinit mode tunnel
 	mkdir -p /run/app && cp $(readlink -f $(command -v curl)) /run/app/myapp
-	loop() { bash -c 'exec -a x /run/app/myapp -s -m 20 -H "Connection: close" "http://93.184.216.34/[1-60]" -w "\n" --rate 5/s' >$1 & }
+	loop() { bash -c 'exec -a x /run/app/myapp -s -m 1 -H "Connection: close" "http://93.184.216.34/[1-60]" -w "\n" --rate 5/s' >$1 & }
 	openinit app direct add /run/app/myapp >/dev/null
 	loop $dir/ex; sleep 4
 	is "excluded app goes direct, others do not" "$DIRECT $VPN" "$(tail -1 $dir/ex) $(get http://foreign.com)"
-	openinit split listed; openinit app vpn add /run/app/myapp >/dev/null; sleep 1.5
+	openinit split listed; openinit app vpn add /run/app/myapp >/dev/null; sleep 1.5; until_ last $VPN
 	is "listed only: the app uses the VPN, others do not" "$VPN $DIRECT" "$(tail -1 $dir/ex) $(get http://foreign.com)"
 	openinit split all
 

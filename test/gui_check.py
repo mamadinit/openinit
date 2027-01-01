@@ -31,7 +31,7 @@ def expect(what, ok):
         fails.append(what)
 
 
-def wait(cond, sec=30):
+def wait(cond, sec=10):
     loop, left = GLib.MainContext.default(), [sec * 20]
     t = GLib.timeout_add(50, lambda: left.__setitem__(0, left[0] - 1) or True)
     while left[0] > 0 and not cond():
@@ -186,7 +186,7 @@ def v2ray():
     wait(lambda: w.servers_dialog)
     w.servers_dialog.test.emit("clicked")
     expect("all servers tested", wait(lambda: sum(s["delay"] > 0 for s in current()["servers"]) == 4
-                                      and w.servers_dialog.test.get_sensitive()))
+                                      and w.servers_dialog.test.get_sensitive(), 15))
     sleep(0.3)
     shot("5-servers")
     row = find(w.servers_dialog.list, lambda c: getattr(c, "server", None) == "Shadowsocks")
@@ -202,7 +202,7 @@ def v2ray():
     single = next(p for p in w.profiles if p["kind"] == "server")
     button = find(profiles.lists["server"], lambda c: isinstance(c, Gtk.Button) and c.get_icon_name() == "network-transmit-receive-symbolic")
     button.emit("clicked")
-    expect("single server tested", wait(lambda: any(s["delay"] > 0 for p in w.profiles if p["kind"] == "server" for s in p["servers"])))
+    expect("single server tested", wait(lambda: any(s["delay"] > 0 for p in w.profiles if p["kind"] == "server" for s in p["servers"]), 15))
     w.connect_profile(single["id"])
     expect("switches to a single server", wait(lambda: w.state.get("profile_id") == single["id"] and w.state["status"] == "connected"))
     w.call("Disconnect")
