@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -317,6 +316,7 @@ func (e *Engine) UpdateSubscription(id string) (Profile, error) {
 	if err != nil {
 		return p, fail("no_profile", err)
 	}
+	changed := !now.Source.Equal(p.Source)
 	p.Name, p.Selected = now.Name, now.Selected
 	gone := p.Selected != "" && !slices.ContainsFunc(p.Servers, func(s v2ray.Server) bool { return s.Name == p.Selected })
 	if gone {
@@ -326,7 +326,10 @@ func (e *Engine) UpdateSubscription(id string) (Profile, error) {
 	if err := e.store.saveProfile(p); err != nil {
 		return p, fail("internal", err)
 	}
-	if c := e.running(id); c != nil {
+	if changed {
+		e.logf("%s has a new list with %d servers", p.Name, len(p.Servers))
+	}
+	if c := e.running(id); c != nil && changed {
 		if gone {
 			c.Select(v2ray.Auto)
 		}
@@ -366,14 +369,13 @@ func (e *Engine) fetchInto(p *Profile) (string, error) {
 		}
 		src, err := v2ray.Parse(string(body))
 		if err == nil {
-			var servers []v2ray.Server
-			if servers, err = e.listServers(src); err == nil {
-				p.Source, p.Servers, p.Updated = &src, servers, time.Now().Unix()
+			servers := p.Servers
+			if p.ListedBy != version.String || !src.Equal(p.Source) {
+				servers, err = e.listServers(src)
+			}
+			if err == nil {
+				p.Source, p.Servers, p.ListedBy, p.Updated = &src, servers, version.String, time.Now().Unix()
 				e.readUsage(p, string(body), head)
-				p.Interval = 24
-				if h, err := strconv.Atoi(head.Get("Profile-Update-Interval")); err == nil && h > 0 {
-					p.Interval = min(h, 24*30)
-				}
 				return title(cmp.Or(head.Get("Profile-Title"), comment(string(body), "profile-title"))), nil
 			}
 		}
@@ -484,34 +486,13 @@ func (e *Engine) readUsage(p *Profile, body string, head http.Header) {
 	info := cmp.Or(head.Get(usageHeader), comment(body, "subscription-userinfo"))
 	if info == "" {
 		// Some services send it only to programs they know.
-		if _, h, err := e.download(p.URL, "clash.meta"); err == nil {
-			info = h.Get(usageHeader)
+		_, h, err := e.download(p.URL, "clash.meta")
+		if err != nil {
+			return // keep the last known numbers
 		}
+		info = h.Get(usageHeader)
 	}
 	p.setUsage(info)
-}
-
-// refreshUsage brings only the used traffic up to date. Unlike a full update it
-// leaves the servers and the connection alone.
-func (e *Engine) refreshUsage(id string) error {
-	p, err := e.store.profile(id)
-	if err != nil || (!p.Usage && p.Total == 0) {
-		return err
-	}
-	body, head, err := e.download(p.URL, "openinit/"+version.String)
-	if err != nil {
-		return err
-	}
-	e.readUsage(&p, string(body), head)
-	if !p.Usage {
-		return nil // keep the last known numbers
-	}
-	e.op.Lock()
-	defer e.op.Unlock()
-	return e.editProfile(id, func(now *Profile) error {
-		now.Usage, now.Used, now.Total, now.Expires = true, p.Used, p.Total, p.Expires
-		return nil
-	})
 }
 
 func title(t string) string {
@@ -521,31 +502,57 @@ func title(t string) string {
 	return t
 }
 
-// refreshSubscriptions updates the list in use, through the VPN.
+// attempt is the last automatic update of a subscription.
+type attempt struct {
+	at     time.Time
+	vpn    bool // the VPN was up
+	failed bool
+}
+
+// due tells whether it is time to look for a new version of a list. Looking is
+// cheap: nothing else happens if the list is the same.
+func due(p Profile, last attempt, now time.Time, inUse, connected bool) bool {
+	if p.URL == "" {
+		return false
+	}
+	every := time.Hour
+	switch {
+	case inUse && !connected:
+		every = 5 * time.Minute // none of its servers works; maybe there are new ones
+	case inUse:
+		every = 20 * time.Minute // for the used traffic
+	}
+	age := now.Sub(time.Unix(p.Updated, 0))
+	if age >= 0 && age < every { // below 0: the clock was wrong then
+		return false
+	}
+	// The address may be blocked outside the VPN, so a new connection is a new chance.
+	return !last.failed || now.Sub(last.at) >= 5*time.Minute || connected && !last.vpn
+}
+
+// refreshSubscriptions keeps all lists up to date, through the VPN if possible.
 func (e *Engine) refreshSubscriptions() {
-	for range time.Tick(20 * time.Minute) {
+	last := map[string]attempt{}
+	for wait := 5 * time.Second; ; wait = time.Minute {
+		time.Sleep(wait)
+		e.refreshDue(last)
+	}
+}
+
+func (e *Engine) refreshDue(last map[string]attempt) {
+	for _, p := range e.store.profiles() {
 		e.mu.Lock()
-		id := ""
-		if e.sess != nil && e.sess.up != nil && !e.sess.stopping {
-			id = e.sess.profile.ID
-		}
+		inUse := e.sess != nil && !e.sess.stopping && e.sess.profile.ID == p.ID
+		connected := e.state.Status == Connected
 		e.mu.Unlock()
-		if id == "" {
+		if !due(p, last[p.ID], time.Now(), inUse, connected) {
 			continue
 		}
-		p, err := e.store.profile(id)
-		if err != nil || p.URL == "" {
-			continue
+		_, err := e.UpdateSubscription(p.ID)
+		if err != nil && !last[p.ID].failed { // once is enough
+			e.logf("%s could not be updated, will try again: %v", p.Name, err)
 		}
-		if time.Since(time.Unix(p.Updated, 0)) < time.Duration(max(p.Interval, 1))*time.Hour {
-			if err := e.refreshUsage(id); err != nil {
-				log.Printf("the used traffic could not be read: %v", err)
-			}
-			continue
-		}
-		if _, err := e.UpdateSubscription(id); err != nil {
-			e.logf("the subscription could not be updated: %v", err)
-		}
+		last[p.ID] = attempt{time.Now(), connected, err != nil}
 	}
 }
 

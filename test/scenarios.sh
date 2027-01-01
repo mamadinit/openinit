@@ -482,6 +482,16 @@ u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.settimeout(4);u.sendto(b"hi"
 	is "listed only: the app uses the VPN, others do not" "$VPN $DIRECT" "$(tail -1 $dir/ex) $(get http://foreign.com)"
 	openinit split all
 
+	python3 -c 'import http.client,os,sys,time
+c=http.client.HTTPConnection("93.184.216.34",timeout=5);d=sys.argv[1]
+def get(): c.request("GET","/",headers={"Host":"x"}); return c.getresponse().read().decode()
+get(); s=c.sock; open(d+"/held","w")
+while not os.path.exists(d+"/go"): time.sleep(.05)
+print(get() if c.sock is s else "closed")' $dir >$dir/kept 2>&1 & kept=$!
+	until_ test -e $dir/held; sed -i 's/#Gone/#Went/' $dir/sub.txt
+	openinit sub update >/dev/null; sleep 0.5; touch $dir/go; wait $kept
+	is "an update does not interrupt connections" "1 $VPN" "$(openinit servers | grep -c Went) $(tail -1 $dir/kept)"
+
 	openinit use "VMess WebSocket"
 	until_ sh -c 'openinit status --json | grep -q "\"server\":\"VMess WebSocket TLS\""'
 	is "another server while connected" "VMess WebSocket TLS $VPN" "$(status server) $(get http://foreign.com)"
@@ -507,10 +517,14 @@ u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);u.settimeout(4);u.sendto(b"hi"
 	is "works again" $VPN "$(get http://foreign.com)"
 	kill -9 $daemon; sleep 0.5
 	is "the core quits when the daemon crashes" "" "$(pgrep -f 'mihomo.* -d /run/openinit')"
+	sed -i 's/#Went/#Back/' $dir/sub.txt; sed -i 's/"updated": [0-9]*/"updated": 1/' $dir/state/profiles/*.json
 	start_daemon
 	clean "restart after a crash"
 	connect "تکی" >/dev/null
 	is "single server works" $VPN "$(get http://foreign.com)"
+	news() { openinit servers "سرورهای من" | grep -q Back; }
+	until_ news || until_ news
+	is "a subscription that is not in use updates itself" yes "$(news && echo yes)"
 	openinit disconnect
 	clean "disconnect"
 	is "after disconnect" $DIRECT "$(get http://foreign.com)"

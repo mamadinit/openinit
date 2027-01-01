@@ -179,12 +179,12 @@ type Profile struct {
 	URL      string         `json:"url,omitempty"` // as good as a password
 	Link     string         `json:"link,omitempty"`
 	Servers  []v2ray.Server `json:"servers,omitempty"`
-	Selected string         `json:"selected"` // empty: the fastest
-	Online   bool           `json:"online"`   // the list has an address to update from
-	Updated  int64          `json:"updated,omitempty"`
-	Interval int            `json:"interval,omitempty"` // hours between updates
-	Usage    bool           `json:"usage,omitempty"`    // the provider reports the numbers below
-	Used     uint64         `json:"used,omitempty"`     // bytes, as the provider counts them
+	Selected string         `json:"selected"`            // empty: the fastest
+	Online   bool           `json:"online"`              // the list has an address to update from
+	Updated  int64          `json:"updated,omitempty"`   // when the list was last known to be current
+	ListedBy string         `json:"listed_by,omitempty"` // the version of openinit that read Servers from Source
+	Usage    bool           `json:"usage,omitempty"`     // the provider reports the numbers below
+	Used     uint64         `json:"used,omitempty"`      // bytes, as the provider counts them
 	Total    uint64         `json:"total,omitempty"`
 	Expires  int64          `json:"expires,omitempty"`
 	// Set for an HTTP or SOCKS server whose details were typed in.
@@ -202,7 +202,7 @@ func (p Profile) public() Profile {
 	p.Saved = p.Password != ""
 	p.Config, p.Password, p.KeyPass = "", "", ""
 	p.Online = p.URL != ""
-	p.URL, p.Link, p.Source = "", "", nil
+	p.URL, p.Link, p.Source, p.ListedBy = "", "", nil, ""
 	if p.Manual != nil {
 		m := *p.Manual
 		p.Saved, m.Password = m.Password != "", ""

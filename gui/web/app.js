@@ -431,12 +431,18 @@ function usageBar(p) {
   return h("div.usage" + (part > 0.9 ? ".high" : ""), { role: "progressbar", "aria-label": _("Data used"), "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(part * 100) },
     h("i", { style: `width:${(part * 100).toFixed(1)}%` }));
 }
+// When openinit last looked for a new version of the list.
+function checkedText(p) {
+  const two = (n) => String(n).padStart(2, "0"), d = new Date(p.updated * 1000);
+  const day = (x) => `${x.getFullYear()}-${two(x.getMonth() + 1)}-${two(x.getDate())}`;
+  return _("Updates by itself, last checked: {}", iso(num((day(d) === day(new Date()) ? "" : day(d) + " ") + `${two(d.getHours())}:${two(d.getMinutes())}`)));
+}
 const delay = (s) => s.delay > 0 ? _("{} ms", num(s.delay)) : s.delay < 0 ? _("no answer") : "";
 // Answering servers first, the fastest on top; the order of the list otherwise.
 const ranked = (l) => l.map((s, i) => [s.delay > 0 ? s.delay : s.delay < 0 ? 2e6 : 1e6, i, s]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
 let refreshServers = null;
 async function showServers(id) {
-  const list = h("div.list", {}), info = h("div.dim", {}), bar = h("div", {});
+  const list = h("div.list", {}), info = h("div.dim", {}), bar = h("div", {}), checked = h("small", {});
   const search = h("input.field", { type: "search", placeholder: _("Search"), "aria-label": _("Search"), oninput: () => fill(), onkeydown: (e) => { if (e.key === "Enter") e.preventDefault(); } });
   const busy = async (e, label, f) => {
     const b = e.target, old = b.textContent;
@@ -456,6 +462,8 @@ async function showServers(id) {
       h("span.radio", {}), text(title, sub), s ? h("span.delay" + (s.delay > 0 ? s.delay < 400 ? ".good" : "" : ".dim"), {}, delay(s)) : null);
     search.hidden = all.length < 9;
     info.textContent = describe(p);
+    checked.hidden = !p.online || !p.updated;
+    if (!checked.hidden) checked.textContent = checkedText(p);
     bar.replaceChildren(...[usageBar(p)].filter(Boolean));
     const top = list.scrollTop;
     list.replaceChildren(row("", _("The fastest"), !p.selected && now ? _("Now: {}", iso(now)) : _("Chosen automatically"), null),
@@ -468,7 +476,7 @@ async function showServers(id) {
   const actions = h("div.tools", {},
     h("button.btn", { type: "button", onclick: (e) => busy(e, _("Testing…"), async () => { await call("TestServers", id); await reload(); }) }, _("Test the speed")),
     p.online ? h("button.btn", { type: "button", onclick: (e) => busy(e, _("Downloading…"), () => updateList(id)) }, _("Update the list")) : null);
-  await dialog(p.name, h("div", { style: "display:grid;gap:10px" }, h("div", {}, info, bar), actions, search, list), [["", _("Close"), "main"]]);
+  await dialog(p.name, h("div", { style: "display:grid;gap:10px" }, h("div", {}, info, bar), actions, checked, search, list), [["", _("Close"), "main"]]);
   refreshServers = null;
 }
 async function updateList(id) {

@@ -137,6 +137,7 @@
  "Add a single server": "افزودن سرور تکی",
  "Show the servers": "دیدن سرورها",
  "Update the list": "به‌روزرسانی فهرست",
+ "Updates by itself, last checked: {}": "خودکار به‌روز می‌شود؛ آخرین بررسی: {}",
  "Test the speed": "تست پینگ",
  "No subscriptions yet": "هنوز سابسکریپشنی اضافه نشده",
  "No single servers yet": "هنوز سرور تکی اضافه نشده",

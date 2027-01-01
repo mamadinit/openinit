@@ -45,9 +45,9 @@ openinit use [NAME] SERVER|auto       choose a server, or always the fastest
 
 **HTTP and SOCKS5 servers** have no link, so you enter their details: in the window with *+ → HTTP or SOCKS server*, or with `add-proxy`. `https` means an HTTP proxy that is reached through TLS. They can be edited later, while they are not in use. Plain HTTP and SOCKS5 do not encrypt anything themselves, so whoever sits between you and the server sees what an ordinary connection would show.
 
-**Subscriptions** can be a list of links, plain or in base64, or a Clash file. The one you are connected to is updated in the background, as often as the provider asks for or once a day, through the VPN if possible. If you chose a server that disappears from the list, the fastest one takes over. With *the fastest*, openinit keeps comparing the servers and moves to a clearly better one.
+**Subscriptions** can be a list of links, plain or in base64, or a Clash file. openinit keeps all of them up to date by itself, connected or not: it looks for changes every hour, every 20 minutes for the one you are connected to, and every 5 minutes while none of its servers answers. It asks through the VPN if it is up, and directly otherwise. Connections that are open stay open as long as their server is still on the list. If the new list has other kinds of servers than before, for example the first Reality server, a running connection keeps the old list until you connect again. If you chose a server that disappears from the list, the fastest one takes over. With *the fastest*, openinit keeps comparing the servers and moves to a clearly better one.
 
-The **traffic you have used** is shown with each subscription, together with what is left and when it ends, if the provider reports it. While connected it is read again every 20 minutes.
+The **traffic you have used** is shown with each subscription, together with what is left and when it ends, if the provider reports it. It is read again whenever openinit looks for changes.
 
 Only the servers of a Clash file are used. Its rules are ignored, because openinit's own rules decide what uses the VPN.
 

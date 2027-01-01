@@ -43,6 +43,13 @@ def usage_text(p):
     return "  •  ".join(parts)
 
 
+def checked_text(p):
+    """When openinit last looked for a new version of the list."""
+    t = time.localtime(p.get("updated", 0))
+    today = time.strftime("%Y-%m-%d", t) == time.strftime("%Y-%m-%d")
+    return _("Updates by itself, last checked: {}", ltr(num(time.strftime("%H:%M" if today else "%Y-%m-%d %H:%M", t))))
+
+
 def show_usage(bar, p):
     """Shows on a progress bar how much of the traffic is used."""
     total = p.get("total", 0)
@@ -270,6 +277,8 @@ class ServersDialog(Adw.Dialog):
         tools.append(self.test)
         tools.append(self.update)
         box.append(tools)
+        self.checked = Gtk.Label(css_classes=["dim-label", "caption"], wrap=True, xalign=0)
+        box.append(self.checked)
         self.search = Gtk.SearchEntry(placeholder_text=_("Search"))
         self.search.connect("search-changed", lambda *_: self.list.invalidate_filter())
         box.append(self.search)
@@ -305,6 +314,8 @@ class ServersDialog(Adw.Dialog):
         self.heading.set_subtitle(describe(p))
         show_usage(self.usage, p)
         self.update.set_visible(p["online"])
+        self.checked.set_visible(p["online"] and bool(p.get("updated")))
+        self.checked.set_label(checked_text(p))
         self.search.set_visible(len(servers) > 8)
         self.list.remove_all()
         first = None

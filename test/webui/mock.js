@@ -5,10 +5,10 @@
     state: { status: q.get("state") || "connected", profile_id: "1", profile_name: "Frankfurt", server: "198.51.100.1", ip: "10.8.0.2", rx: 48e6, tx: 6e6, error_code: "", error: "", last_problem: "", other_vpn: "", step: "WAIT", auth: null, hotspot: q.get("page") === "hotspot", mode: "tunnel" },
     settings: { mode: q.get("mode") || "tunnel", kill_switch: true, iran_direct: true, split: "all", exclude_apps: ["C:\\Program Files\\Telegram Desktop\\Telegram.exe"], include_apps: [], direct_domains: ["example.org"], vpn_domains: [], vpn_dns: [], direct_dns: [], proxy_host: q.get("host") || "127.0.0.1", proxy_port: 1080, auto_connect: false, last_profile: "1", hotspot: { ssid: "openinit", password: "correct-horse", band: "2.4", via_vpn: true } },
     profiles: [{ id: "1", kind: "openvpn", name: "Frankfurt", server: "vpn.example.com", need_auth: true, username: "alice", has_password: true }, { id: "2", kind: "openvpn", name: "Helsinki", server: "fi.example.com" },
-      { id: "3", kind: "subscription", name: "My servers", server: "panel.example.com", online: true, selected: "", usage: true, used: 32e9, total: 100e9, expires: Date.now() / 1000 + 20 * 86400,
+      { id: "3", kind: "subscription", name: "My servers", server: "panel.example.com", online: true, updated: Date.now() / 1000 - 300, selected: "", usage: true, used: 32e9, total: 100e9, expires: Date.now() / 1000 + 20 * 86400,
         servers: ["Germany 1", "Germany 2 🇩🇪", "Finland", "Netherlands CDN", "Turkey", "France", "Sweden", "Austria", "سرور ایران", "USA"].map((name, i) => ({ name, type: i % 3 ? "Vless" : "Trojan", delay: 0 })) },
       { id: "4", kind: "server", name: "Backup", server: "203.0.113.9", selected: "", servers: [{ name: "Backup", type: "Vless", delay: 0 }] }],
-    local: { lang: q.get("lang") || "en", version: "1.3.0" },
+    local: { lang: q.get("lang") || "en", version: "1.4.0" },
   };
   if (db.state.status === "auth") db.state.auth = { type: "Auth", username: "", challenge: "", echo: false, failed: true };
   if (db.state.status === "none") { db.state.status = "disconnected"; db.profiles = []; }

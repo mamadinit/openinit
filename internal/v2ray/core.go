@@ -76,13 +76,15 @@ type Process struct {
 	done   chan struct{}
 	ctx    context.Context
 	cancel context.CancelFunc
-	poke   chan struct{} // test now
+	poke   chan struct{} // look now
 
 	mu     sync.Mutex
 	server string
 	auto   bool   // the core chooses
 	last   string // the server that worked last
 	giveUp func() // ends the search for a server
+	again  bool   // search again, even if the server works
+	up     bool   // a server was found and works
 	lists  []list
 }
 
@@ -514,7 +516,8 @@ func (p *Process) Select(name string) {
 	p.Restart()
 }
 
-// Reload replaces the servers of a running connection.
+// Reload replaces the servers of a running connection. What runs through a
+// server that stays on the list is not interrupted.
 func (p *Process) Reload(s Source) error {
 	next := s.lists()
 	p.mu.Lock()
@@ -534,12 +537,35 @@ func (p *Process) Reload(s Source) error {
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, 20*time.Second)
 	defer cancel()
+	used := p.chosen(ctx, mainGroup)
+	if used == autoGroup {
+		// The core knows nothing about the new servers at first and might take
+		// any of them, so the choice stays fixed until settle has compared them.
+		used = p.chosen(ctx, autoGroup)
+		p.use(ctx, used)
+	}
 	for _, l := range next {
 		if err := p.call(ctx, "PUT", "/providers/proxies/"+l.name, nil, nil); err != nil {
 			return err
 		}
 	}
-	p.Restart()
+	_, variants, err := p.members(ctx)
+	if err != nil {
+		return err
+	}
+	stays := slices.ContainsFunc(variants[strings.TrimSuffix(used, oldSuffix)], func(m member) bool { return m.name == used })
+	p.mu.Lock()
+	up, auto := p.up, p.server == Auto
+	p.auto = false
+	p.mu.Unlock()
+	if !stays || !up {
+		p.Restart()
+		return nil
+	}
+	if auto {
+		go p.settle()
+	}
+	p.look() // its address may have changed
 	return nil
 }
 
@@ -560,7 +586,7 @@ func (p *Process) pick() (string, bool) {
 	defer cancel()
 	p.mu.Lock()
 	want := p.server
-	p.auto, p.giveUp = false, cancel
+	p.auto, p.again, p.giveUp = false, false, cancel
 	p.mu.Unlock()
 	servers, variants, err := p.members(ctx)
 	if err != nil {
@@ -642,9 +668,19 @@ func (p *Process) settle() {
 	ctx, cancel := context.WithTimeout(p.ctx, 90*time.Second)
 	defer cancel()
 	l, _ := p.Test(ctx)
-	if !slices.ContainsFunc(l, func(s Server) bool { return s.Delay > 0 }) || p.ctx.Err() != nil {
+	p.mu.Lock()
+	last := p.last
+	p.mu.Unlock()
+	name, least := "", 0
+	for _, s := range l {
+		if s.Delay > 0 && name != last && (name == "" || s.Delay < least || s.Name == last) {
+			name, least = s.Name, s.Delay
+		}
+	}
+	if name == "" || p.ctx.Err() != nil {
 		return // the first answer has to do
 	}
+	p.renew(name)
 	ctx, cancel = context.WithTimeout(p.ctx, 5*time.Second)
 	defer cancel()
 	p.mu.Lock()
@@ -654,13 +690,40 @@ func (p *Process) settle() {
 	}
 }
 
+// renew makes the automatic choice start from this server. After a Reload the
+// core holds on to the one it chose before, with its old address, even if the
+// new list has another one under the same name. Fixing the choice for a moment
+// replaces it; that only works with a server that answers.
+func (p *Process) renew(name string) {
+	ctx, cancel := context.WithTimeout(p.ctx, 15*time.Second)
+	defer cancel()
+	_, variants, err := p.members(ctx)
+	if err != nil {
+		return
+	}
+	m, _ := p.best(ctx, variants[name], TestURLs...)
+	if m.name == "" {
+		return
+	}
+	path := "/proxies/" + autoGroup
+	if p.call(ctx, "PUT", path, map[string]any{"name": m.name}, nil) == nil {
+		p.chosen(ctx, autoGroup) // takes effect when somebody asks
+	}
+	p.call(ctx, "DELETE", path, nil, nil)
+}
+
 // now names the server that the automatic choice uses.
 func (p *Process) now() string {
 	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
 	defer cancel()
+	return strings.TrimSuffix(p.chosen(ctx, autoGroup), oldSuffix)
+}
+
+// chosen returns what a group uses.
+func (p *Process) chosen(ctx context.Context, group string) string {
 	var v struct{ Now string }
-	p.call(ctx, "GET", "/proxies/"+autoGroup, nil, &v)
-	return strings.TrimSuffix(v.Now, oldSuffix)
+	p.call(ctx, "GET", "/proxies/"+group, nil, &v)
+	return v.Now
 }
 
 // works checks the server in use.
@@ -702,6 +765,9 @@ func (p *Process) watch() {
 	}
 	up, fresh, shown, pause := false, false, "", time.Second
 	for {
+		p.mu.Lock()
+		p.up = up
+		p.mu.Unlock()
 		if !up {
 			state("WAIT", "", "")
 			name, ok := p.pick()
@@ -717,6 +783,9 @@ func (p *Process) watch() {
 				continue
 			}
 			up, fresh, shown, pause = true, true, name, time.Second
+			p.mu.Lock()
+			p.up = true
+			p.mu.Unlock()
 			state("CONNECTED", "", shown)
 		}
 		pause := 25 * time.Second
@@ -724,11 +793,13 @@ func (p *Process) watch() {
 			pause = 7 * time.Second // the comparison of all servers is done by then
 		}
 		fresh = false
-		poked, alive := p.wait(pause)
-		if !alive {
+		if _, alive := p.wait(pause); !alive {
 			return
 		}
-		if poked {
+		p.mu.Lock()
+		again := p.again
+		p.mu.Unlock()
+		if again {
 			up = false
 			p.closeConnections()
 			continue
@@ -763,14 +834,20 @@ func (p *Process) Auth(string, string, string, string, bool) error {
 	return errors.New("this server does not ask for a login")
 }
 
-// Restart looks for a working server again.
-func (p *Process) Restart() {
+// look checks the server in use right away.
+func (p *Process) look() {
 	select {
 	case p.poke <- struct{}{}:
 	default:
 	}
+}
+
+// Restart looks for a working server again.
+func (p *Process) Restart() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.again = true
+	p.look()
 	if p.giveUp != nil {
 		p.giveUp() // a search that still runs is out of date
 	}

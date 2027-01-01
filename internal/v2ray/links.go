@@ -33,6 +33,17 @@ type Source struct {
 
 func (s Source) Len() int { return len(s.Links) + len(s.Insecure) + len(s.Proxies) }
 
+// Equal compares what is stored, because numbers change their type on the way
+// to the disk and back.
+func (s *Source) Equal(o *Source) bool {
+	if s == nil || o == nil {
+		return s == o
+	}
+	a, err1 := json.Marshal(s)
+	b, err2 := json.Marshal(o)
+	return err1 == nil && err2 == nil && bytes.Equal(a, b)
+}
+
 // IsLink reports whether s starts like a share link.
 func IsLink(s string) bool {
 	scheme, _, ok := strings.Cut(strings.TrimSpace(s), "://")

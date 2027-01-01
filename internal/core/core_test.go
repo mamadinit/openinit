@@ -2,13 +2,17 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"openinit/internal/v2ray"
+	"openinit/internal/version"
 )
 
 // idle returns an engine that never touches the system: it has no session.
@@ -130,4 +134,86 @@ func TestManualIsPrivate(t *testing.T) {
 	if strings.Contains(string(b), "secret") || !p.public().Saved || p.Manual.Password != "secret" {
 		t.Errorf("%s", b)
 	}
+}
+
+func TestDue(t *testing.T) {
+	now := time.Now()
+	ago := func(d time.Duration) Profile { return Profile{URL: "https://x", Updated: now.Add(-d).Unix()} }
+	failed := func(d time.Duration, vpn bool) attempt { return attempt{now.Add(-d), vpn, true} }
+	for _, c := range []struct {
+		what             string
+		p                Profile
+		last             attempt
+		inUse, connected bool
+		want             bool
+	}{
+		{"no address", Profile{}, attempt{}, true, true, false},
+		{"never checked", Profile{URL: "https://x"}, attempt{}, false, false, true},
+		{"checked recently", ago(50 * time.Minute), attempt{}, false, true, false},
+		{"after an hour", ago(61 * time.Minute), attempt{}, false, false, true},
+		{"in use", ago(21 * time.Minute), attempt{}, true, true, true},
+		{"in use, recently", ago(19 * time.Minute), attempt{}, true, true, false},
+		{"in use without an answer", ago(6 * time.Minute), attempt{}, true, false, true},
+		{"the clock was wrong", ago(-9 * time.Hour), attempt{}, false, false, true},
+		{"failed just now", ago(2 * time.Hour), failed(time.Minute, false), false, false, false},
+		{"failed a while ago", ago(2 * time.Hour), failed(6*time.Minute, true), false, true, true},
+		{"failed before the VPN was up", ago(2 * time.Hour), failed(time.Minute, false), false, true, true},
+		{"failed through the VPN", ago(2 * time.Hour), failed(time.Minute, true), false, true, false},
+	} {
+		if got := due(c.p, c.last, now, c.inUse, c.connected); got != c.want {
+			t.Errorf("%s: %v", c.what, got)
+		}
+	}
+}
+
+// Every subscription is looked at without being asked for, also while nothing
+// is connected. The same list costs one download and no run of the core.
+func TestSubscriptionsRefreshThemselves(t *testing.T) {
+	e := idle(t)
+	used, broken := 1, false
+	const body = "proxies:\n- {name: a, type: http, server: 192.0.2.1, port: 80}\n"
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if broken {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=%d; total=9", used))
+		fmt.Fprint(w, body)
+	}))
+	defer web.Close()
+	src, err := v2ray.Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"aa", "bb"} {
+		e.store.saveProfile(Profile{ID: id, Kind: KindSubscription, Name: id, URL: web.URL, Source: &src, ListedBy: version.String,
+			Servers: []v2ray.Server{{Name: "a"}}, Selected: "a", Updated: 1})
+	}
+	last := map[string]attempt{}
+	check := func(what string, want uint64) {
+		t.Helper()
+		e.refreshDue(last)
+		for _, p := range e.store.profiles() {
+			if p.Used != want || len(p.Servers) != 1 || p.Selected != "a" || time.Since(time.Unix(p.Updated, 0)) > time.Minute == !broken {
+				t.Errorf("%s: %+v", what, p)
+			}
+		}
+	}
+	check("first look", 1)
+	used = 2
+	check("not again so soon", 1)
+	age := func() {
+		for _, p := range e.store.profiles() {
+			p.Updated = 1
+			e.store.saveProfile(p)
+		}
+	}
+	age()
+	broken = true
+	check("the service is down", 1)
+	if l := strings.Join(e.Logs(), "\n"); strings.Count(l, "could not be updated") != 2 || strings.Contains(l, web.URL) {
+		t.Errorf("log: %s", l)
+	}
+	broken, last = false, map[string]attempt{}
+	check("it is back", 2)
 }

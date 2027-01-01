@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.4.0
+
+### Changed
+
+- **Subscriptions update themselves**, all of them and also while you are not connected. Before, this was only so for the one you were connected to, mostly once a day. The server list shows when openinit last checked.
+- An update no longer interrupts running connections, unless their server is gone from the list.
+
+### Fixed
+
+- V2Ray: if an update gave a server a new address but the same name, *the fastest* kept using the old address.
+
 ## 1.3.0
 
 ### Added
