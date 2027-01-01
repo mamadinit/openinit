@@ -21,6 +21,7 @@ Versions follow [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- OpenVPN: a connection could rarely stay at "Connecting…" until it was cancelled, because openvpn dropped its first message. The fix in 1.2.0 did not cover this.
 - Linux: the package now asks for `python3-gi-cairo`. Without it the ring around the button and the traffic graph stayed empty.
 
 ### Security

@@ -58,6 +58,7 @@ type Process struct {
 	queue  []string // commands; the first one waits for its answer
 	serial int
 	tries  int // how often the first command was sent
+	begun  sync.Once
 
 	mu   sync.Mutex
 	conn net.Conn
@@ -172,9 +173,13 @@ func Start(o Options) (*Process, error) {
 		p.mu.Lock()
 		p.conn = conn
 		p.mu.Unlock()
-		p.send("log on all")
-		p.send("state on")
+		t := time.AfterFunc(5*time.Second, func() { // should not be needed
+			if p.begin() {
+				p.send("hold release")
+			}
+		})
 		p.readLoop(conn)
+		t.Stop()
 		conn.Close()
 	}()
 	go func() {
@@ -195,9 +200,20 @@ func Start(o Options) (*Process, error) {
 
 func (p *Process) Events() <-chan Event { return p.events }
 
+// begin sends the first commands. This has to wait for openvpn to say that it
+// holds: whenever openvpn reads a command it forgets what it was about to tell
+// us. If that was the hold, both sides would wait for each other forever.
+func (p *Process) begin() (first bool) {
+	p.begun.Do(func() {
+		first = true
+		p.send("log on all")
+		p.send("state on")
+	})
+	return first
+}
+
 // send queues a command. The next one goes out when openvpn has answered the
-// previous one: on Windows it can overlook a command that arrives while it is
-// still writing an answer.
+// previous one, because reading it makes openvpn forget an unsent answer.
 func (p *Process) send(line string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -220,8 +236,8 @@ func (p *Process) transmit() {
 	time.AfterFunc(2*time.Second, func() { p.unanswered(n) })
 }
 
-// unanswered repeats a command that openvpn overlooked; without "hold release",
-// for example, it would wait forever. To hear it twice does no harm, except for
+// unanswered repeats a command whose answer is missing; without "hold release",
+// for example, openvpn would wait forever. To hear it twice does no harm, except for
 // signals. After a few times the next command gets its turn.
 func (p *Process) unanswered(n int) {
 	p.mu.Lock()
@@ -281,6 +297,7 @@ func (p *Process) readLoop(conn net.Conn) {
 		}
 		switch kind {
 		case ">HOLD":
+			p.begin()
 			// The number is how long to back off before the next attempt.
 			_, n, _ := strings.Cut(body, "release:")
 			wait, _ := strconv.Atoi(n)
