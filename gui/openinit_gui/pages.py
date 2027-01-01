@@ -5,11 +5,13 @@ import time
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
-from .client import STEPS, explain
-from .dialogs import describe
+from .client import STEPS, explain, join, local_host
+from .dialogs import ListForm, describe, has_usage, show_usage, usage_text
 from .i18n import _, ltr, num, size
 from .widgets import ListGroup, PowerButton, Sparkline, icon_button
 
+# Long lists are shown in part; the editor has all of it.
+SHOWN = 40
 ACTIVE = ("connecting", "auth", "connected", "reconnecting", "blocked")
 
 
@@ -82,6 +84,10 @@ class HomePage(Page):
         self.server.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
         self.server.connect("activated", lambda *_: win.show_servers(self.chosen["id"]))
         g.add(self.server)
+        self.usage = Adw.ActionRow(title=_("Data used"))
+        self.usage_bar = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=90)
+        self.usage.add_suffix(self.usage_bar)
+        g.add(self.usage)
         self.add_profile = Adw.ButtonRow(title=_("Add a config"), start_icon_name="list-add-symbolic")
         self.add_profile.add_css_class("suggested-action")
         self.add_profile.connect("activated", lambda *_: win.add_any())
@@ -92,12 +98,16 @@ class HomePage(Page):
         self.mode = Adw.ToggleGroup(valign=Gtk.Align.CENTER)
         self.mode.add(Adw.Toggle(name="tunnel", label=_("Tunnel")))
         self.mode.add(Adw.Toggle(name="proxy", label=_("Proxy")))
+        self.mode.add(Adw.Toggle(name="both", label=_("Both")))
         self.mode.connect("notify::active-name", lambda t, _: self.loading or win.patch({"mode": t.get_active_name()}))
         mode_row.add_suffix(self.mode)
         g.add(mode_row)
         self.proxy = Adw.ActionRow(title=_("Proxy address"), subtitle="", subtitle_selectable=True)
-        self.proxy.add_suffix(icon_button("edit-copy-symbolic", _("Copy the address"), self.copy_proxy))
+        self.proxy.add_suffix(icon_button("edit-copy-symbolic", _("Copy the address"), lambda: self.copy(self.address)))
         g.add(self.proxy)
+        self.lan, self.address, self.lan_addresses = Adw.ActionRow(title=_("Proxy address for other devices"), subtitle_selectable=True), "", []
+        self.lan.add_suffix(icon_button("edit-copy-symbolic", _("Copy the address"), lambda: self.copy(self.lan_addresses[0])))
+        g.add(self.lan)
         self.system = Adw.SwitchRow(title=_("System proxy"),
                                     subtitle=_("Browsers and most programs use this proxy automatically"))
         self.system.connect("notify::active", lambda r, _: self.loading or win.set_system_proxy(r.get_active()))
@@ -134,8 +144,8 @@ class HomePage(Page):
         else:
             self.win.patch({"last_profile": self.ids[i]})
 
-    def copy_proxy(self):
-        self.win.get_clipboard().set(f"127.0.0.1:{self.win.settings['proxy_port']}")
+    def copy(self, address):
+        self.win.get_clipboard().set(address)
         self.win.toast(_("Address copied"))
 
     def refresh(self):
@@ -160,11 +170,21 @@ class HomePage(Page):
         if listed_servers:
             self.server.set_subtitle(ltr(GLib.markup_escape_text(self.chosen["selected"])) or _("The fastest, chosen automatically"))
 
-        proxy = se.get("mode") == "proxy"
+        self.usage.set_visible(listed_servers and has_usage(self.chosen))
+        if listed_servers:
+            self.usage.set_subtitle(usage_text(self.chosen))
+            show_usage(self.usage_bar, self.chosen)
+
+        proxy, both = se.get("mode") == "proxy", se.get("mode") == "both"
         self.mode.set_active_name(se.get("mode", "tunnel"))
-        self.mode_row.set_subtitle(_("Only programs that are set to use the proxy") if proxy else _("All traffic of this computer"))
-        self.proxy.set_visible(proxy)
-        self.proxy.set_subtitle(ltr(f"127.0.0.1:{se.get('proxy_port')}") + " — SOCKS5, HTTP")
+        self.mode_row.set_subtitle(_("Only programs that are set to use the proxy") if proxy else
+                                   _("All traffic of this computer, plus a proxy port") if both else _("All traffic of this computer"))
+        self.address = join(local_host(se.get("proxy_host")), se.get("proxy_port"))
+        self.proxy.set_visible(proxy or both)
+        self.proxy.set_subtitle(ltr(self.address) + " — SOCKS5, HTTP")
+        self.lan_addresses = [x for x in (join(a, se.get("proxy_port")) for a in st.get("proxy_lan") or []) if x != self.address]
+        self.lan.set_visible(bool(self.lan_addresses) and (proxy or both))
+        self.lan.set_subtitle("  •  ".join(ltr(a) for a in self.lan_addresses))
         self.system.set_visible(proxy and self.win.sysproxy.available)
         self.system.set_active(bool(self.win.local.get("system_proxy")))
 
@@ -242,7 +262,10 @@ class RoutingPage(Page):
                            win.patch({"split": ("all", "listed")[r.get_selected()]}))
         g.add(self.split)
         self.apps = self.group(cls=ListGroup)
-        self.apps.set_header_suffix(icon_button("list-add-symbolic", _("Add an app"), self.add_app))
+        buttons = Gtk.Box()
+        buttons.append(icon_button("document-edit-symbolic", _("Edit as a list"), lambda: self.edit_list(self.app_key(), self.apps.get_title())))
+        buttons.append(icon_button("list-add-symbolic", _("Add an app"), self.add_app))
+        self.apps.set_header_suffix(buttons)
         self.note = self.group()
         self.note.set_description(_("App rules have no effect in proxy mode. Set the proxy in each program instead."))
 
@@ -250,6 +273,7 @@ class RoutingPage(Page):
         for key, title, text in (("direct_domains", _("Sites that bypass the VPN"), _("Subdomains are included")),
                                  ("vpn_domains", _("Sites that always use the VPN"), _("Even if they are Iranian"))):
             g = self.group(title, text, ListGroup)
+            g.set_header_suffix(icon_button("document-edit-symbolic", _("Edit as a list"), lambda key=key, title=title: self.edit_list(key, title)))
             entry = Adw.EntryRow(title=_("Add a site, e.g. example.com"), show_apply_button=True,
                                  input_purpose=Gtk.InputPurpose.URL)
             entry.connect("apply", self.add_domain, key)
@@ -277,6 +301,19 @@ class RoutingPage(Page):
     def app_key(self):
         return "include_apps" if self.win.settings.get("split") == "listed" else "exclude_apps"
 
+    def edit_list(self, key, title):
+        ListForm(self.win, key, title).present(self.win)
+
+    def more(self, key, title):
+        """A row for the entries that are not shown."""
+        n = len(self.win.settings[key]) - SHOWN
+        if n <= 0:
+            return []
+        row = Adw.ActionRow(title=_("{} more", num(n)), activatable=True)
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        row.connect("activated", lambda *_: self.edit_list(key, title))
+        return [row]
+
     def add_app(self):
         AppChooser(self.win, self.app_key()).present(self.win)
 
@@ -294,7 +331,7 @@ class RoutingPage(Page):
 
         def app_rows():
             rows = []
-            for m in se[key]:
+            for m in se[key][:SHOWN]:
                 row = Adw.ActionRow(title=GLib.markup_escape_text(known.get(m, {}).get("name") or m.split(":")[-1].split("/")[-1]),
                                     subtitle=ltr(GLib.markup_escape_text(m)))
                 icon = Gtk.Image(pixel_size=32)
@@ -308,17 +345,17 @@ class RoutingPage(Page):
                 rows.append(row)
             if not rows:
                 rows.append(Adw.ActionRow(title=_("No apps selected yet"), css_classes=["dim-label"]))
-            return rows
+            return rows + self.more(key, self.apps.get_title())
         self.apps.fill([key, se[key], sorted(known)], app_rows)
 
         for k, g in self.domains.items():
-            def rows(k=k):
+            def rows(k=k, g=g):
                 out = []
-                for d in se[k]:
+                for d in se[k][:SHOWN]:
                     row = Adw.ActionRow(title=ltr(d))
                     row.add_suffix(icon_button("user-trash-symbolic", _("Remove"), lambda d=d: self.win.call("EditList", "sss", (k, "remove", d))))
                     out.append(row)
-                return out
+                return out + self.more(k, g.get_title())
             g.fill(se[k], rows)
 
 
@@ -489,7 +526,7 @@ class ProfilesPage(Page):
         self.lists = {}
         for kind, title, text, label, add in (
                 ("subscription", _("Subscriptions"), _("Lists of V2Ray servers that stay up to date"), _("Add a subscription"), lambda: win.add_links(True)),
-                ("server", _("Single servers"), _("V2Ray links: vless, vmess, trojan, ss, hysteria2, tuic"), _("Add a single server"), lambda: win.add_links(False)),
+                ("server", _("Single servers"), _("V2Ray links, or HTTP and SOCKS servers entered by hand"), _("Add a single server"), lambda: win.add_links(False)),
                 ("openvpn", "OpenVPN", _("Drop an .ovpn file here or add one"), _("Add a file"), win.choose_file)):
             g = self.group(title, text, ListGroup)
             g.set_header_suffix(icon_button("list-add-symbolic", label, add))
@@ -497,6 +534,10 @@ class ProfilesPage(Page):
         g = self.group(_("Connection"))
         self.auto = self.switch(g, _("Connect automatically"), _("Use the last config when the computer starts"), "auto_connect")
         self.kill = self.switch(g, _("Kill switch"), _("If the VPN stops unexpectedly, keep foreign traffic blocked so your real address does not leak"), "kill_switch")
+        g = self.group(_("Proxy"), _("With the host 127.0.0.1 only this computer can use the proxy. With 0.0.0.0 every device in your network can, without a password."))
+        self.host = Adw.EntryRow(title=_("Proxy host"), show_apply_button=True)
+        self.host.connect("apply", self.host_changed)
+        g.add(self.host)
         self.port = Adw.SpinRow.new_with_range(1024, 65535, 1)
         self.port.set_title(_("Proxy port"))
         self.port_timer = 0
@@ -518,10 +559,27 @@ class ProfilesPage(Page):
         row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
         row.connect("activated", lambda *_: LogDialog(win).present(win))
         g.add(row)
+        g = self.group(_("Contact the developer"), _("Developed by {}", "mamadinit"))
+        for title, text, url in ((_("Telegram"), "@mamadinit", "https://t.me/mamadinit"),
+                                 (_("Project on GitHub"), "github.com/mamadinit/openinit", "https://github.com/mamadinit/openinit")):
+            row = Adw.ActionRow(title=title, subtitle=ltr(text), activatable=True)
+            row.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+            row.connect("activated", lambda _r, url=url: Gtk.UriLauncher.new(url).launch(win, None, None))
+            g.add(row)
+        g = self.group()
+        row = Adw.ActionRow(title=_("Exit openinit"), subtitle=_("The window's close button only minimizes it"), activatable=True)
+        row.add_prefix(Gtk.Image(icon_name="system-shutdown-symbolic"))
+        row.connect("activated", lambda *_: win.quit())
+        g.add(row)
 
     def pick_language(self, row, _p):
         self.win.local.set("lang", ("auto", "en", "fa")[row.get_selected()])
         self.win.toast(_("Reopen the window to change the language"))
+
+    def host_changed(self, row):
+        def error(_code, _msg):
+            self.win.toast(_("This is not a valid address"))
+        self.win.call("UpdateSettings", "s", (json.dumps({"proxy_host": row.get_text().strip()}),), error=error)
 
     def port_changed(self, row, _):
         if self.loading:
@@ -544,6 +602,8 @@ class ProfilesPage(Page):
         self.kill.set_active(se["kill_switch"])
         if not self.port_timer:
             self.port.set_value(se["proxy_port"])
+        if not self.host.get_delegate().has_focus():
+            self.host.set_text(se["proxy_host"])
         for key, row in self.dns.items():
             if not row.get_delegate().has_focus():
                 row.set_text(" ".join(se[key]))
@@ -555,6 +615,9 @@ class ProfilesPage(Page):
                 row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), subtitle=GLib.markup_escape_text(describe(p)))
                 row.add_prefix(Gtk.Image(icon_name="object-select-symbolic" if p["id"] == active else "channel-secure-symbolic"))
                 if kind == "subscription":
+                    bar = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=60)
+                    show_usage(bar, p)
+                    row.add_suffix(bar)
                     row.set_activatable(True)
                     row.set_tooltip_text(_("Show the servers"))
                     row.connect("activated", lambda _r, p=p: self.win.show_servers(p["id"]))
@@ -587,6 +650,9 @@ class ProfilesPage(Page):
         self.win.test_servers(p["id"], done, lambda: button.set_sensitive(True))
 
     def edit(self, p):
+        if p.get("manual"):
+            self.win.edit_proxy(p)
+            return
         d = Adw.AlertDialog(heading=_("Edit config"))
         g = Adw.PreferencesGroup()
         name = Adw.EntryRow(title=_("Name"), text=p["name"])

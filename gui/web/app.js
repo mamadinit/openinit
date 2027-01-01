@@ -32,9 +32,9 @@ const num = (v) => lang === "fa" ? String(v).replace(/[0-9]/g, (d) => "۰۱۲۳�
 // Keeps addresses and names readable inside right-to-left text.
 const iso = (s) => s ? `\u2068\u200e${s}\u2069` : "";
 function size(n) {
-  const units = ["B", "KB", "MB", "GB"];
+  const units = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
-  while (n >= 1024 && i < 3) { n /= 1024; i++; }
+  while (n >= 1024 && i < 4) { n /= 1024; i++; }
   return `${num(i === 0 || n >= 100 ? n.toFixed(0) : n.toFixed(1))} ${_(units[i])}`;
 }
 function setLanguage(pref) {
@@ -66,8 +66,11 @@ const ERRORS = {
   is_server: "This is the link of a single server. Add it as a single server.",
   bad_link: "This link cannot be used.",
   bad_subscription: "This address does not lead to a list of servers.",
+  proxy_host: "This computer does not have the address that is set as the proxy host.",
+  bad_proxy: "These server details cannot be used.",
+  bad_list: "Some entries cannot be used.",
 };
-const DETAIL = new Set(["openvpn", "network", "config", "hotspot", "denied", "apps", "v2ray", "bad_link", "bad_subscription", "download"]);
+const DETAIL = new Set(["openvpn", "network", "config", "hotspot", "denied", "apps", "v2ray", "bad_link", "bad_subscription", "download", "bad_proxy", "bad_list"]);
 const STEPS = {
   RESOLVE: "Finding the server", WAIT: "Waiting for the server", AUTH: "Signing in", TCP_CONNECT: "Reaching the server",
   GET_CONFIG: "Getting settings", ASSIGN_IP: "Getting an address", ADD_ROUTES: "Setting up routes", RECONNECTING: "Trying again",
@@ -121,6 +124,7 @@ function entry(title, value, save, attrs = {}) {
     type: "text", value, spellcheck: false, onblur: commit, onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); }, ...attrs,
   }));
 }
+const join = (host, port) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 const empty = (t) => h("div.row.dim", {}, t);
 
 let toastTimer;
@@ -173,6 +177,7 @@ async function reload() {
     if (e.code !== "not_running") showError(e);
   }
   render();
+  syncTray();
   if (refreshServers && state) refreshServers();
   askLogin();
 }
@@ -191,6 +196,32 @@ async function call(method, ...args) {
   }
 }
 const patch = (v) => call("UpdateSettings", JSON.stringify(v));
+
+// ---- the icon next to the clock ----
+let away = false, trayTexts = "";
+window._shown = (on) => {
+  away = !on;
+  if (on) window._changed();
+};
+function syncTray() {
+  const status = { connected: _("Connected"), connecting: _("Connecting…"), auth: _("Waiting for your login"), reconnecting: _("Reconnecting…"), blocked: _("The VPN stopped") };
+  const t = JSON.stringify({ open: _("Open openinit"), connect: _("Connect"), disconnect: _("Disconnect"), exit: _("Exit"),
+    hint: _("openinit keeps running here. To close it, use Exit in its settings."),
+    tip: `openinit — ${state && status[state.status] || _("Disconnected")}` });
+  if (t === trayTexts) return;
+  trayTexts = t;
+  rpc("setTray", t).catch(() => {});
+}
+async function quit() {
+  if (state && active(state.status)) {
+    const r = await dialog(_("Exit openinit?"), h("p", {}, _("The VPN is on. It can stay on without this window.")),
+      [["", _("Cancel")], ["keep", _("Exit, keep the VPN")], ["off", _("Disconnect and exit"), "main"]]);
+    if (!r) return;
+    if (r === "off" && await call("Disconnect") === undefined) return;
+  }
+  rpc("exit");
+}
+window._quit = quit;
 
 // ---- pages ----
 const PAGES = [["home", "Home"], ["routing", "Routing"], ["hotspot", "Hotspot"], ["settings", "Settings"]];
@@ -220,7 +251,9 @@ function render() {
 }
 
 function home() {
-  const s = state.status, proxy = settings.mode === "proxy";
+  const s = state.status, proxy = settings.mode === "proxy", both = settings.mode === "both";
+  const address = join(/^(0\.0\.0\.0|::)$/.test(settings.proxy_host) ? "127.0.0.1" : settings.proxy_host, settings.proxy_port);
+  const lan = (state.proxy_lan || []).map((a) => join(a, settings.proxy_port)).filter((a) => a !== address);
   let [title, detail, look, action] = {
     connected: [_("Connected"), "", "on", _("Disconnect")],
     connecting: [_("Connecting…"), _(STEPS[state.step] || ""), "busy", _("Cancel")],
@@ -259,11 +292,14 @@ function home() {
         : h("button.row", { onclick: addAny }, icon("plus"), text(_("Add a config"))),
       chosen && chosen.kind === "subscription" ? h("button.row", { onclick: () => showServers(chosen.id) },
         text(_("Server"), iso(chosen.selected) || _("The fastest, chosen automatically")), icon("next", "flip")) : null,
-      h("div.row", {}, text(_("Mode"), proxy ? _("Only programs that are set to use the proxy") : _("All traffic of this computer")),
-        h("div.seg", { role: "group" }, [["tunnel", _("Tunnel")], ["proxy", _("Proxy")]].map(([v, t]) =>
+      chosen && chosen.kind === "subscription" && hasUsage(chosen) ? h("div.row", {}, h("div.t", {}, _("Data used"), usageBar(chosen), h("small", {}, usageText(chosen)))) : null,
+      h("div.row", {}, text(_("Mode"), proxy ? _("Only programs that are set to use the proxy") : both ? _("All traffic of this computer, plus a proxy port") : _("All traffic of this computer")),
+        h("div.seg", { role: "group" }, [["tunnel", _("Tunnel")], ["proxy", _("Proxy")], ["both", _("Both")]].map(([v, t]) =>
           h("button", { "aria-pressed": String(settings.mode === v), onclick: () => patch({ mode: v }) }, t)))),
-      proxy ? h("div.row", {}, text(_("Proxy address"), iso(`127.0.0.1:${settings.proxy_port}`) + " — SOCKS5, HTTP"),
-        iconButton("copy", _("Copy the address"), () => copy(`127.0.0.1:${settings.proxy_port}`, _("Address copied")))) : null,
+      proxy || both ? h("div.row", {}, text(_("Proxy address"), iso(address) + " — SOCKS5, HTTP"),
+        iconButton("copy", _("Copy the address"), () => copy(address, _("Address copied")))) : null,
+      (proxy || both) && lan.length ? h("div.row", {}, text(_("Proxy address for other devices"), lan.map(iso).join("  •  ")),
+        iconButton("copy", _("Copy the address"), () => copy(lan[0], _("Address copied")))) : null,
       proxy ? toggle(_("System proxy"), _("Browsers and most programs use this proxy automatically"), !!local.system_proxy, async (v) => {
         if (await call("setSystemProxy", v) !== undefined) local.system_proxy = v;
       }) : null)),
@@ -294,37 +330,80 @@ async function addAny() {
   await dialog(_("Add a config"), card(
     row("list", _("Subscription"), _("The address of a list of V2Ray servers"), () => addLinks(true)),
     row("link", _("Single server"), _("One or more links, such as vless:// or vmess://"), () => addLinks(false)),
+    row("edit", _("HTTP or SOCKS server"), _("Enter the address, port and login yourself"), () => proxyForm()),
     row("file", _("File"), _("An .ovpn file, a Clash file or a file with links"), pickConfigs)), [["", _("Cancel")]]);
 }
-// Stays open until it worked, so that nothing has to be typed twice.
+// Runs f when the dialog's main button is pressed. The dialog stays open until
+// that worked, so that nothing has to be typed twice.
+function onSubmit(d, problem, busy, f) {
+  d.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const button = d.querySelector(".actions .main"), label = button.textContent;
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = busy;
+    problem.textContent = "";
+    try {
+      const message = await f();
+      if (message !== false) {
+        if (d.contains(button)) d.close("");
+        if (message) toast(message);
+      }
+    } catch (x) {
+      problem.textContent = explain(x.code, x.msg);
+    }
+    button.disabled = false;
+    button.textContent = label;
+  });
+}
+function addedServers(l) {
+  if (state && state.status === "disconnected") patch({ last_profile: l[0].id });
+  return l.length > 1 ? _("{} servers added", num(l.length)) : _("“{}” added", l[0].name);
+}
+// The details of an HTTP or SOCKS server, for a new one or to change p.
+async function proxyForm(p) {
+  const m = (p && p.manual) || { type: "socks5", server: "", port: "", username: "", tls: false, insecure: false };
+  const field = (value, attrs = {}) => h("input.field.ltr", { type: "text", value, spellcheck: false, autocomplete: "off", ...attrs });
+  const type = h("select.field", { onchange: () => { check.hidden = type.value !== "https"; } },
+    [["socks5", "SOCKS5"], ["http", "HTTP"], ["https", _("HTTPS (encrypted HTTP proxy)")]].map(([v, t]) => h("option", { value: v, selected: v === (m.tls ? "https" : m.type) }, t)));
+  const server = field(m.server, { placeholder: "proxy.example.com", required: true });
+  const port = field(String(m.port), { type: "number", min: 1, max: 65535, placeholder: "1080", required: true });
+  const user = field(m.username || ""), pass = field("", { type: "password" });
+  const name = h("input.field", { type: "text", dir: "auto", maxLength: 60, value: p ? p.name : "" });
+  const insecure = h("input.switch", { type: "checkbox", checked: !!m.insecure });
+  const check = h("label.inline", { hidden: !m.tls }, _("Accept any certificate (not safe)"), insecure);
+  const problem = h("p.warn", { role: "alert" });
+  await dialog(p ? _("Edit server") : _("Add an HTTP or SOCKS server"), h("div.fields", {},
+    h("label", {}, _("Type"), type),
+    h("div.pair", {}, h("label", {}, _("Address"), server), h("label.narrow", {}, _("Port"), port)),
+    h("label", {}, _("Username (optional)"), user),
+    h("label", {}, p && p.has_password ? _("New password (empty keeps the old one)") : _("Password (optional)"), pass),
+    check, h("label", {}, _("Name (optional)"), name), problem), [["", _("Cancel")], ["save", p ? _("Save") : _("Add"), "main"]], { onopen: (d) => {
+    server.focus();
+    onSubmit(d, problem, _("Checking…"), async () => {
+      const https = type.value === "https";
+      const r = await rpc("SaveProxyServer", p ? p.id : "", name.value.trim(), JSON.stringify({ type: https ? "http" : type.value, tls: https,
+        insecure: https && insecure.checked, server: server.value.trim(), port: Number(port.value), username: user.value.trim(), password: pass.value }));
+      return p ? "" : addedServers([r]);
+    });
+  } });
+}
 async function addLinks(subscription) {
   const input = subscription ? h("input.field.ltr", { type: "text", placeholder: "https://", spellcheck: false, autocomplete: "off" })
     : h("textarea.field.ltr", { rows: 5, placeholder: "vless://…", spellcheck: false });
   const name = h("input.field", { type: "text", dir: "auto", maxLength: 60 });
   const problem = h("p.warn", { role: "alert" });
   const title = subscription ? _("Add a subscription") : _("Add a single server");
-  await dialog(title, h("div", { style: "display:grid;gap:12px" },
+  await dialog(title, h("div.fields", {},
+    subscription ? null : h("button.row.outline", { type: "button", onclick: () => { $("#dialog").close(""); setTimeout(proxyForm); } },
+      icon("plus"), text(_("HTTP or SOCKS server"), _("Enter the address, port and login yourself"))),
     h("label", {}, subscription ? _("Subscription address") : _("Server links, one per line"), input),
     h("label", {}, _("Name (optional)"), name), problem), [["", _("Cancel")], ["add", _("Add"), "main"]], { onopen: (d) => {
     input.focus();
-    d.querySelector("form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const button = d.querySelector(".btn.main");
-      if (!input.value.trim() || button.disabled) return;
-      button.disabled = true;
-      button.textContent = subscription ? _("Downloading…") : _("Checking…");
-      problem.textContent = "";
-      try {
-        const r = await rpc(subscription ? "AddSubscription" : "AddServers", input.value.trim(), name.value.trim());
-        const l = subscription ? [r] : r;
-        if (state && state.status === "disconnected") patch({ last_profile: l[0].id });
-        if (d.contains(button)) d.close("");
-        toast(l.length > 1 ? _("{} servers added", num(l.length)) : _("“{}” added", l[0].name));
-      } catch (x) {
-        problem.textContent = explain(x.code, x.msg);
-        button.disabled = false;
-        button.textContent = _("Add");
-      }
+    onSubmit(d, problem, subscription ? _("Downloading…") : _("Checking…"), async () => {
+      if (!input.value.trim()) return false;
+      const r = await rpc(subscription ? "AddSubscription" : "AddServers", input.value.trim(), name.value.trim());
+      return addedServers(subscription ? [r] : r);
     });
   } });
 }
@@ -332,20 +411,32 @@ function describe(p) {
   const s = p.servers || [];
   if (p.kind === "server") return [s[0] && s[0].type, iso(p.server), s[0] && delay(s[0])].filter(Boolean).join("  •  ");
   if (p.kind !== "subscription") return iso(p.server);
-  const l = [_("{} servers", num(s.length))];
-  if (p.total) l.push(_("{} of {} used", size(p.used || 0), size(p.total)));
+  return [_("{} servers", num(s.length)), usageText(p)].filter(Boolean).join("  •  ");
+}
+// What the provider of a subscription reports about traffic and time.
+const hasUsage = (p) => !!(p.usage || p.total || p.expires);
+function usageText(p) {
+  const l = [], used = p.used || 0;
+  if (p.total) l.push(_("{} of {} used", size(used), size(p.total)), _("{} left", size(Math.max(0, p.total - used))));
+  else if (p.usage) l.push(_("{} used, no limit", size(used)));
   if (p.expires) {
     const days = Math.ceil((p.expires - Date.now() / 1000) / 86400);
     l.push(days > 0 ? _("{} days left", num(days)) : _("expired"));
   }
   return l.join("  •  ");
 }
+function usageBar(p) {
+  if (!p.total) return null;
+  const part = Math.min(1, (p.used || 0) / p.total);
+  return h("div.usage" + (part > 0.9 ? ".high" : ""), { role: "progressbar", "aria-label": _("Data used"), "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(part * 100) },
+    h("i", { style: `width:${(part * 100).toFixed(1)}%` }));
+}
 const delay = (s) => s.delay > 0 ? _("{} ms", num(s.delay)) : s.delay < 0 ? _("no answer") : "";
 // Answering servers first, the fastest on top; the order of the list otherwise.
 const ranked = (l) => l.map((s, i) => [s.delay > 0 ? s.delay : s.delay < 0 ? 2e6 : 1e6, i, s]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
 let refreshServers = null;
 async function showServers(id) {
-  const list = h("div.list", {}), info = h("div.dim", {});
+  const list = h("div.list", {}), info = h("div.dim", {}), bar = h("div", {});
   const search = h("input.field", { type: "search", placeholder: _("Search"), "aria-label": _("Search"), oninput: () => fill(), onkeydown: (e) => { if (e.key === "Enter") e.preventDefault(); } });
   const busy = async (e, label, f) => {
     const b = e.target, old = b.textContent;
@@ -365,6 +456,7 @@ async function showServers(id) {
       h("span.radio", {}), text(title, sub), s ? h("span.delay" + (s.delay > 0 ? s.delay < 400 ? ".good" : "" : ".dim"), {}, delay(s)) : null);
     search.hidden = all.length < 9;
     info.textContent = describe(p);
+    bar.replaceChildren(...[usageBar(p)].filter(Boolean));
     const top = list.scrollTop;
     list.replaceChildren(row("", _("The fastest"), !p.selected && now ? _("Now: {}", iso(now)) : _("Chosen automatically"), null),
       ...ranked(all.filter((s) => s.name.toLowerCase().includes(q))).map((s) => row(s.name, iso(s.name), s.type, s)));
@@ -376,7 +468,7 @@ async function showServers(id) {
   const actions = h("div.tools", {},
     h("button.btn", { type: "button", onclick: (e) => busy(e, _("Testing…"), async () => { await call("TestServers", id); await reload(); }) }, _("Test the speed")),
     p.online ? h("button.btn", { type: "button", onclick: (e) => busy(e, _("Downloading…"), () => updateList(id)) }, _("Update the list")) : null);
-  await dialog(p.name, h("div", { style: "display:grid;gap:10px" }, info, actions, search, list), [["", _("Close"), "main"]]);
+  await dialog(p.name, h("div", { style: "display:grid;gap:10px" }, h("div", {}, info, bar), actions, search, list), [["", _("Close"), "main"]]);
   refreshServers = null;
 }
 async function updateList(id) {
@@ -423,7 +515,12 @@ function drawTraffic() {
 
 function routing() {
   const listed = settings.split === "listed", key = listed ? "include_apps" : "exclude_apps";
+  const appsTitle = listed ? _("Only these apps use the VPN") : _("These apps bypass the VPN");
   const remove = (list, v) => iconButton("trash", _("Remove"), () => call("EditList", list, "remove", v));
+  const many = (list, title) => iconButton("list", _("Edit as a list"), () => editList(list, title));
+  // Long lists are shown in part; the editor has all of it.
+  const some = (list, title, row) => [settings[list].slice(0, 40).map(row), settings[list].length > 40
+    ? h("button.row", { onclick: () => editList(list, title) }, text(_("{} more", num(settings[list].length - 40))), icon("next", "flip")) : null];
   const domains = (list, title, desc) => group(title, desc, card(
     h("form.row", { onsubmit: async (e) => {
       e.preventDefault();
@@ -431,7 +528,7 @@ function routing() {
       if (!v) return;
       try { await rpc("EditList", list, "add", v); input.value = ""; input.blur(); reload(); } catch { toast(_("This is not a valid site name")); }
     } }, h("input.field.ltr", { type: "text", placeholder: "example.com", "aria-label": title, spellcheck: false }), h("button.btn", {}, _("Add"))),
-    settings[list].map((d) => h("div.row", {}, h("div.t", {}, iso(d)), remove(list, d)))));
+    some(list, title, (d) => h("div.row", {}, h("div.t", {}, iso(d)), remove(list, d)))), many(list, title));
   return [
     group(_("Iranian sites"), "", card(
       toggle(_("Open without the VPN"), _(".ir domains and every address inside Iran"), settings.iran_direct, (v) => patch({ iran_direct: v })),
@@ -443,12 +540,30 @@ function routing() {
       } }, _("Update"))))),
     group(_("Apps"), settings.mode === "proxy" ? _("App rules have no effect in proxy mode. Set the proxy in each program instead.") : "", card(
       choice(_("What uses the VPN"), "", [["all", _("Everything except selected apps")], ["listed", _("Only selected apps and sites")]], settings.split, (v) => patch({ split: v })))),
-    group(listed ? _("Only these apps use the VPN") : _("These apps bypass the VPN"), "", card(
-      settings[key].length ? settings[key].map((m) => h("div.row", {}, icon("app"), text(iso(m.split(/[\\/:]/).pop().replace(/\.exe$/i, "")), iso(m)), remove(key, m))) : empty(_("No apps selected yet"))),
-      iconButton("plus", _("Add an app"), () => chooseApp(key))),
+    group(appsTitle, "", card(
+      settings[key].length ? some(key, appsTitle, (m) => h("div.row", {}, icon("app"), text(iso(m.split(/[\\/:]/).pop().replace(/\.exe$/i, "")), iso(m)), remove(key, m))) : empty(_("No apps selected yet"))),
+      h("div.buttons", {}, many(key, appsTitle), iconButton("plus", _("Add an app"), () => chooseApp(key)))),
     domains("direct_domains", _("Sites that bypass the VPN"), _("Subdomains are included")),
     domains("vpn_domains", _("Sites that always use the VPN"), _("Even if they are Iranian")),
   ];
+}
+// The whole list as text, to paste, change or empty it at once.
+async function editList(key, title) {
+  const isApps = key.endsWith("_apps");
+  const input = h("textarea.field.ltr.lines", { rows: 12, spellcheck: false, value: settings[key].map((m) => isApps ? m.replace(/^name:/, "") : m).join("\n"),
+    placeholder: isApps ? "chrome.exe\ntelegram.exe\nC:\\Games\\game.exe" : "example.com\nexample.org" });
+  const problem = h("p.warn", { role: "alert" });
+  await dialog(title, h("div.fields", {},
+    h("div.dim", {}, isApps ? _("One per line: the process name, such as chrome.exe, or the full path. Put dir: before the path of a folder for all programs in it.")
+      : _("One site per line, or separated by commas or spaces. Subdomains are included.")), input, problem),
+  [["", _("Cancel")], ["save", _("Save"), "main"]], { onopen: (d) => {
+    input.focus();
+    onSubmit(d, problem, _("Checking…"), async () => {
+      await rpc("EditList", key, "set", input.value);
+      await reload();
+      return _("List saved, {} entries", num(settings[key].length));
+    });
+  } });
 }
 async function chooseApp(key) {
   const apps = await call("runningApps");
@@ -513,19 +628,25 @@ function settingsPage() {
     const l = profiles.filter((p) => p.kind === kind);
     return group(title, desc, card(l.length ? l.map((p) => h("div.row", {},
       icon(p.id === current ? "check" : "shield"),
-      kind === "subscription" ? h("button.t.open", { title: _("Show the servers"), onclick: () => showServers(p.id) }, p.name, h("small", {}, describe(p))) : text(p.name, describe(p)),
+      kind === "subscription" ? h("button.t.open", { title: _("Show the servers"), onclick: () => showServers(p.id) }, p.name, usageBar(p), h("small", {}, describe(p))) : text(p.name, describe(p)),
       p.online ? iconButton("refresh", _("Update the list"), async (e) => { const b = e.currentTarget; b.disabled = true; await updateList(p.id); b.disabled = false; }) : null,
       kind === "server" ? iconButton("speed", _("Test the speed"), (e) => testServer(p, e.currentTarget)) : null,
-      iconButton("edit", _("Edit"), () => editProfile(p)), iconButton("trash", _("Delete"), () => deleteProfile(p)))) : empty(none)),
+      iconButton("edit", _("Edit"), () => p.manual ? proxyForm(p) : editProfile(p)), iconButton("trash", _("Delete"), () => deleteProfile(p)))) : empty(none)),
       iconButton("plus", label, add));
   };
   return [
     list("subscription", _("Subscriptions"), _("Lists of V2Ray servers that stay up to date"), _("No subscriptions yet"), _("Add a subscription"), () => addLinks(true)),
-    list("server", _("Single servers"), _("V2Ray links: vless, vmess, trojan, ss, hysteria2, tuic"), _("No single servers yet"), _("Add a single server"), () => addLinks(false)),
+    list("server", _("Single servers"), _("V2Ray links, or HTTP and SOCKS servers entered by hand"), _("No single servers yet"), _("Add a single server"), () => addLinks(false)),
     list("openvpn", "OpenVPN", _("Drop an .ovpn file here or add one"), _("No configs yet"), _("Add a file"), pickConfigs),
     group(_("Connection"), "", card(
       toggle(_("Connect automatically"), _("Use the last config when the computer starts"), settings.auto_connect, (v) => patch({ auto_connect: v })),
-      toggle(_("Kill switch"), _("If the VPN stops unexpectedly, keep foreign traffic blocked so your real address does not leak"), settings.kill_switch, (v) => patch({ kill_switch: v })),
+      toggle(_("Kill switch"), _("If the VPN stops unexpectedly, keep foreign traffic blocked so your real address does not leak"), settings.kill_switch, (v) => patch({ kill_switch: v })))),
+    group(_("Proxy"), _("With the host 127.0.0.1 only this computer can use the proxy. With 0.0.0.0 every device in your network can, without a password."), card(
+      entry(_("Proxy host"), settings.proxy_host, (v) => {
+        v = v.trim();
+        if (v && !/^(localhost|[0-9.]+|\[?[0-9a-f:.]*:[0-9a-f:.]*\]?)$/i.test(v)) { toast(_("This is not a valid address")); return reload(); }
+        patch({ proxy_host: v });
+      }, { placeholder: "127.0.0.1", maxLength: 45, style: "flex:0 0 170px" }),
       entry(_("Proxy port"), String(settings.proxy_port), (v) => patch({ proxy_port: Number(v) }), { type: "number", min: 1024, max: 65535, style: "flex:0 0 110px" }))),
     group("DNS", _("Leave empty for automatic. Separate several addresses with spaces."), card(
       dns("vpn_dns", _("For foreign sites")), dns("direct_dns", _("For Iranian sites")))),
@@ -535,8 +656,13 @@ function settingsPage() {
         call("setLocal", "lang", v);
         setLanguage(v);
         render();
+        syncTray();
       }),
       h("button.row", { onclick: showLog }, text(_("Connection log"), _("Helps to find out why a connection fails"))))),
+    group(_("Contact the developer"), _("Developed by {}", "mamadinit"), card(
+      h("button.row", { onclick: () => call("openPage", "telegram") }, icon("send"), text(_("Telegram"), iso("@mamadinit")), icon("next", "flip")),
+      h("button.row", { onclick: () => call("openPage", "github") }, icon("code"), text(_("Project on GitHub"), iso("github.com/mamadinit/openinit")), icon("next", "flip")))),
+    group("", "", card(h("button.row", { onclick: quit }, icon("power"), text(_("Exit openinit"), _("The window's close button only hides it next to the clock"))))),
     h("p.dim", { style: "text-align:center" }, iso(`openinit ${local.version || ""}`)),
   ];
 }
@@ -581,6 +707,7 @@ async function askLogin() {
   }
   if (authOpen) return;
   authOpen = true;
+  rpc("attention").catch(() => {});
   const user = h("input.field.ltr", { type: "text", value: a.username, autocomplete: "off" });
   const pass = h("input.field.ltr", { type: "password", autocomplete: "off" });
   const code = h("input.field.ltr", { type: a.echo ? "text" : "password", autocomplete: "off" });
@@ -608,7 +735,7 @@ document.addEventListener("drop", async (e) => {
 document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input,pre")) e.preventDefault(); });
 
 setInterval(async () => {
-  if (document.hidden) return;
+  if (document.hidden || away) return;
   if (!state) return void (known || !pending.size ? reload() : 0);
   if (state.status === "connected" || state.status === "reconnecting") {
     const s = await rpc("GetState").catch(() => null);

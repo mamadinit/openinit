@@ -115,7 +115,19 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog.wide { width: min(760px, calc(100% - 32px)); }
 dialog h2 { font-size: 17px; margin-bottom: 6px; }
 dialog form { display: grid; gap: 12px; }
-dialog form > label { display: grid; gap: 4px; }
+dialog form > label, .fields label { display: grid; gap: 4px; }
+.fields { display: grid; gap: 12px; }
+.pair { display: flex; gap: 10px; }
+.pair label { flex: 1; min-width: 0; }
+.pair label.narrow { flex: 0 0 104px; }
+.row.outline { border: 1px solid var(--line); border-radius: 10px; }
+textarea.lines { font: 13px/1.6 Consolas, monospace; min-height: 200px; }
+.buttons { display: flex; flex: none; }
+section > header div.buttons { flex: none; }
+.usage { height: 6px; margin: 6px 0 4px; border-radius: 99px; background: var(--hover); overflow: hidden; }
+.usage i { display: block; height: 100%; border-radius: 99px; background: var(--ok); }
+.usage.high i { background: var(--danger); }
+[hidden] { display: none !important; }
 dialog label.inline { display: flex; align-items: center; justify-content: space-between; }
 dialog .actions { display: flex; justify-content: end; gap: 8px; margin-top: 6px; }
 dialog p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }

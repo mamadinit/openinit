@@ -10,8 +10,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 from . import i18n  # noqa: E402
 from .client import Client, LocalState, SystemProxy, explain  # noqa: E402
 from .i18n import _, num  # noqa: E402
-from .dialogs import AddDialog, AddLinks, ServersDialog  # noqa: E402
-from .pages import HomePage, HotspotPage, ProfilesPage, RoutingPage  # noqa: E402
+from .dialogs import AddDialog, AddLinks, ProxyForm, ServersDialog  # noqa: E402
+from .pages import ACTIVE, HomePage, HotspotPage, ProfilesPage, RoutingPage  # noqa: E402
 from .widgets import load_css  # noqa: E402
 
 APP_ID = "org.openinit.App"
@@ -22,7 +22,7 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title="openinit", default_width=460, default_height=780,
                          width_request=360, height_request=420)
         self.state, self.settings, self.profiles = {}, {}, []
-        self.servers_dialog = None
+        self.servers_dialog, self.leaving = None, False
         self.auth_dialog, self.present_now, self.queued = None, False, False
         self.local = LocalState()
         self.sysproxy = SystemProxy(self.local)
@@ -145,6 +145,9 @@ class Window(Adw.ApplicationWindow):
     def add_links(self, subscription):
         AddLinks(self, subscription).present(self)
 
+    def edit_proxy(self, p=None):
+        ProxyForm(self, p).present(self)
+
     def show_servers(self, pid):
         if not self.servers_dialog:
             self.servers_dialog = ServersDialog(self, pid)
@@ -259,17 +262,47 @@ class Window(Adw.ApplicationWindow):
         want = self.local.get("system_proxy") and self.settings.get("mode") == "proxy" and \
             self.state.get("status") in ("connected", "reconnecting", "blocked")
         if want:
-            self.sysproxy.apply(self.settings["proxy_port"])
+            self.sysproxy.apply(self.settings["proxy_host"], self.settings["proxy_port"])
         elif self.sysproxy.applied:
             self.sysproxy.revert()
+        if self.leaving and not self.sysproxy.applied:
+            self.get_application().quit()
 
-    def closing(self, *_):
+    # -- closing --
+
+    def closing(self, *_args):
+        """The close button only minimizes; there is an exit in the settings."""
+        self.minimize()
+        return True
+
+    def quit(self):
+        if self.state.get("status") not in ACTIVE:
+            self.leave()
+            return
+        self.present()
+        d = Adw.AlertDialog(heading=_("Exit openinit?"), body=_("The VPN is on. It can stay on without this window."))
+        d.add_response("cancel", _("Cancel"))
+        d.add_response("keep", _("Exit, keep the VPN"))
+        d.add_response("off", _("Disconnect and exit"))
+        d.set_response_appearance("off", Adw.ResponseAppearance.SUGGESTED)
+
+        def done(_d, response):
+            if response == "keep":
+                self.leave()
+            elif response == "off":
+                self.call("Disconnect", done=self.leave)
+        d.connect("response", done)
+        d.present(self)
+
+    def leave(self):
         # Someone has to undo the system proxy when the VPN stops, so stay
-        # around in the background while it is set.
-        if self.sysproxy.applied:
+        # around in the background while the VPN is on and it is set.
+        if self.sysproxy.applied and self.state.get("status") in ACTIVE:
+            self.leaving = True
             self.set_visible(False)
-            return True
-        return False
+            self.reload_all()
+        else:
+            self.get_application().quit()
 
 
 class App(Adw.Application):
@@ -282,13 +315,14 @@ class App(Adw.Application):
         i18n.setup(LocalState().get("lang"))
         load_css()
         quit_action = Gio.SimpleAction.new("quit", None)
-        quit_action.connect("activate", lambda *_: self.win and self.win.close())
+        quit_action.connect("activate", lambda *_: self.win and self.win.quit())
         self.add_action(quit_action)
         self.set_accels_for_action("app.quit", ["<Control>q"])
 
     def do_activate(self):
         if not self.win or self.win not in self.get_windows():
             self.win = Window(self)
+        self.win.leaving = False
         self.win.present()
 
     def do_open(self, files, _n, _hint):

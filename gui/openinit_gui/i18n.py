@@ -45,7 +45,7 @@ def ltr(text):
 
 
 def size(n):
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
             return f"{num(f'{n:.0f}' if unit == 'B' or n >= 100 else f'{n:.1f}')} {_(unit)}"
         n /= 1024

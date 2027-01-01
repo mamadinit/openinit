@@ -27,9 +27,13 @@ ERRORS = {
     "is_server": "This is the link of a single server. Add it as a single server.",
     "bad_link": "This link cannot be used.",
     "bad_subscription": "This address does not lead to a list of servers.",
+    "proxy_host": "This computer does not have the address that is set as the proxy host.",
+    "bad_proxy": "These server details cannot be used.",
+    "bad_list": "Some entries cannot be used.",
 }
 # These codes cover many causes, so the original message is shown as well.
-WITH_DETAIL = {"openvpn", "network", "config", "hotspot", "denied", "apps", "v2ray", "bad_link", "bad_subscription", "download"}
+WITH_DETAIL = {"openvpn", "network", "config", "hotspot", "denied", "apps", "v2ray", "bad_link", "bad_subscription", "download",
+               "bad_proxy", "bad_list"}
 
 STEPS = {
     "RESOLVE": "Finding the server", "WAIT": "Waiting for the server", "AUTH": "Signing in", "TCP_CONNECT": "Reaching the server",
@@ -96,6 +100,15 @@ class LocalState:
         os.replace(tmp, self.file)
 
 
+def local_host(host):
+    """Where programs on this computer reach a proxy that listens on host."""
+    return "127.0.0.1" if host in ("", "0.0.0.0", "::", None) else host
+
+
+def join(host, port):
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
 class SystemProxy:
     """Points GNOME's proxy settings at openinit, and puts the old ones back."""
     IGNORE = ["localhost", "127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "*.local"]
@@ -117,7 +130,7 @@ class SystemProxy:
     def _parts(self):
         return [(k, self.root.get_child(k)) for k in ("http", "https", "socks")]
 
-    def apply(self, port):
+    def apply(self, host, port):
         if not self.root:
             return
         if not self.applied:
@@ -125,7 +138,7 @@ class SystemProxy:
                 "mode": self.root.get_string("mode"), "ignore": self.root.get_strv("ignore-hosts"),
                 **{k: [s.get_string("host"), s.get_int("port")] for k, s in self._parts()}})
         for _, s in self._parts():
-            s.set_string("host", "127.0.0.1")
+            s.set_string("host", local_host(host))
             s.set_int("port", port)
         self.root.set_strv("ignore-hosts", self.IGNORE)
         self.root.set_string("mode", "manual")
