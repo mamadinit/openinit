@@ -50,6 +50,8 @@ Root: HKLM; Subkey: "Software\Classes\.ovpn\OpenWithProgids"; ValueType: none; V
 Filename: "{app}\openinit-gui.exe"; Description: "{cm:LaunchProgram,openinit}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
+; The window may be hidden next to the clock, where it would keep its file busy.
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /im openinit-gui.exe"; Flags: runhidden; RunOnceId: "window"
 Filename: "{app}\openinit.exe"; Parameters: "system-proxy off"; Flags: runhidden; RunOnceId: "proxy"
 Filename: "{app}\openinitd.exe"; Parameters: "uninstall"; Flags: runhidden; RunOnceId: "service"
 

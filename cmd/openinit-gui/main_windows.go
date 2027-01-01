@@ -30,6 +30,7 @@ const title = "openinit"
 type app struct {
 	w  webview2.WebView
 	c  client.Client
+	t  *tray
 	mu sync.Mutex // guards the settings file
 }
 
@@ -59,6 +60,7 @@ func main() {
 	}
 	darkTitle(uintptr(a.w.Window()))
 	a.w.SetSize(int(380*scale/96), int(460*scale/96), webview2.HintMin)
+	a.t = newTray(a, uintptr(a.w.Window()))
 	a.w.Bind("_call", func(id int, method, args string) { go a.serve(id, method, args, files) })
 	a.w.SetHtml(gui.HTML(""))
 	go a.follow()
@@ -117,7 +119,7 @@ func (a *app) call(method, raw string, files []string) (any, error) {
 		return ""
 	}
 	switch method {
-	case "GetState", "GetSettings", "ListProfiles", "HotspotClients", "AddServers", "AddSubscription", "UpdateSubscription", "TestServers": // JSON in a string
+	case "GetState", "GetSettings", "ListProfiles", "HotspotClients", "AddServers", "SaveProxyServer", "AddSubscription", "UpdateSubscription", "TestServers": // JSON in a string
 		var out json.RawMessage
 		err := a.c.JSON(method, &out, args...)
 		return out, err
@@ -166,6 +168,25 @@ func (a *app) call(method, raw string, files []string) (any, error) {
 		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG()), nil
 	case "startService":
 		return nil, startService()
+	case "openPage":
+		return nil, openPage(str(0))
+	case "setTray":
+		var x trayTexts
+		if err := json.Unmarshal([]byte(str(0)), &x); err != nil {
+			return nil, err
+		}
+		a.t.setTexts(x)
+		return nil, nil
+	case "attention": // something waits for an answer
+		a.w.Dispatch(func() {
+			if a.t.hidden() {
+				a.t.show()
+			}
+		})
+		return nil, nil
+	case "exit":
+		a.w.Dispatch(a.t.exit)
+		return nil, nil
 	}
 	return nil, fmt.Errorf("unknown method %q", method)
 }
@@ -236,11 +257,7 @@ func activate() {
 	name, _ := windows.UTF16PtrFromString(title)
 	h, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(name)))
 	if h != 0 {
-		const restore = 9
-		if iconic, _, _ := user32.NewProc("IsIconic").Call(h); iconic != 0 {
-			user32.NewProc("ShowWindow").Call(h, restore)
-		}
-		user32.NewProc("SetForegroundWindow").Call(h)
+		present(h)
 	}
 }
 

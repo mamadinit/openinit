@@ -19,8 +19,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/net/websocket"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -34,6 +36,8 @@ const (
 )
 
 var (
+	user32 = windows.NewLazySystemDLL("user32.dll")
+
 	dir    = filepath.Join(os.Getenv("ProgramFiles"), "openinit")
 	failed []string
 	probes = map[string]string{}
@@ -217,6 +221,47 @@ func main() {
 	expect("it is put back when the mode changes", wait(func() bool { return strings.HasPrefix(proxyServer(), "0") }, 15*time.Second), proxyServer(), " before: ", before)
 	must("system-proxy", "off")
 
+	fmt.Println("== tunnel and proxy at once")
+	must("mode", "both")
+	checkYes("the page opens through the tunnel", probe("plain", "http", page))
+	checkNo("a foreign address does not bypass it", probe("plain", "tls", real))
+	viaProxy := func(host string) string {
+		return run("curl.exe", "-s", "-m", "10", "-x", "socks5h://"+host+":1080", "http://page.test/")
+	}
+	out := viaProxy("127.0.0.1")
+	expect("the proxy works next to it", out == "via vpn", out)
+	out = viaProxy(ip)
+	expect("the proxy is not open to the network", out != "via vpn", out)
+	rule := func() bool {
+		return strings.Contains(run("netsh", "advfirewall", "firewall", "show", "rule", "name=openinit proxy"), "openinit proxy")
+	}
+	expect("neither is the firewall", !rule())
+	must("set", "proxy_host", "0.0.0.0")
+	out = viaProxy(ip)
+	expect("another host: the proxy answers on the network", out == "via vpn", out)
+	out = viaProxy("127.0.0.1")
+	expect("and still on this computer", out == "via vpn", out)
+	expect("the firewall lets devices in", rule())
+	other := func(target string) string { // the server's virtual machine is another device
+		return run("wsl", "-d", "Ubuntu-24.04", "-u", "root", "--", "sh", "-c",
+			"curl -s -m 10 -x http://$(ip route show default | cut -d' ' -f3):1080 "+target)
+	}
+	out = other("http://page.test/")
+	expect("another device uses the proxy", out == "via vpn", out)
+	out = other("http://" + ip + ":445/")
+	expect("but cannot reach this computer's services through it", strings.Contains(out, "not allowed"), out)
+	must("set", "proxy_host", ip)
+	out = viaProxy(ip)
+	expect("a single address as host", out == "via vpn", out)
+	expect("an address of another computer is refused", strings.Contains(cli("set", "proxy_host", "203.0.113.9"), "openinit:"))
+	out = viaProxy(ip)
+	expect("and the old one stays", out == "via vpn", out)
+	must("set", "proxy_host", "127.0.0.1")
+	must("mode", "tunnel")
+	out = viaProxy("127.0.0.1")
+	expect("the proxy closes with the mode", out != "via vpn", out)
+	expect("the firewall is closed again", !rule())
+
 	fmt.Println("== kill switch")
 	run("taskkill", "/f", "/im", "openvpn.exe")
 	expect("the loss is noticed", wait(func() bool { return status().Status != "connected" }, 10*time.Second), status().Status)
@@ -301,6 +346,11 @@ func v2ray(dir, ip string) {
 	out := run("curl.exe", "-s", "-m", "10", "-x", "socks5h://127.0.0.1:1080", "http://page.test/")
 	expect("proxy mode: the proxy uses the VPN", out == "via vpn", out)
 	must("mode", "tunnel")
+
+	must("add-proxy", "socks5", strings.TrimPrefix(strings.TrimSuffix(read("sub.url"), ":8088/list"), "http://")+":2031", "--user", "ali", "--password", "p:w", "--name", "typed")
+	must("connect", "typed")
+	checkYes("a SOCKS server entered by hand works", probe("plain", "http", page))
+	checkNo("nothing bypasses it", probe("plain", "tls", real))
 
 	must("connect", "single")
 	checkYes("a single server works", probe("plain", "http", page))
@@ -426,6 +476,28 @@ Get-NetTCPConnection -LocalPort 9222 -ErrorAction SilentlyContinue | Out-String`
 	expect("a QR code is drawn", qr == "data:image/png;base64,", qr)
 	eval("rpc('Disconnect')")
 	expect("and disconnects", wait(func() bool { return status().Status == "disconnected" }, 15*time.Second))
+	hidden := func() bool {
+		class, _ := windows.UTF16PtrFromString("webview")
+		name, _ := windows.UTF16PtrFromString("openinit")
+		h, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(name)))
+		visible, _, _ := user32.NewProc("IsWindowVisible").Call(h)
+		iconic, _, _ := user32.NewProc("IsIconic").Call(h)
+		return h != 0 && (visible == 0 || iconic != 0)
+	}
+	defer func() {
+		ps("(Get-Process openinit-gui).CloseMainWindow()")
+		expect("the close button hides the window", wait(hidden, 5*time.Second))
+		expect("the program keeps running", eval("1 + 1") == "2")
+		run(filepath.Join(dir, "openinit-gui.exe"))
+		expect("starting it again brings the window back", wait(func() bool { return !hidden() }, 10*time.Second))
+		eval("rpc('exit')")
+		select {
+		case <-gone:
+			expect("its own exit button ends it", true)
+		case <-time.After(10 * time.Second):
+			expect("its own exit button ends it", false)
+		}
+	}()
 	if shot := os.Getenv("SHOT"); shot != "" {
 		ps(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save('` + shot + `')`)
 	}
