@@ -31,14 +31,17 @@ for s in "$@"; do
 	mkdir -p "$work/$s"
 	# resolved drops to its own user, so that one needs a full range of ids
 	auto=; [ "$s" = resolved ] && auto=--map-auto
+	# the window is drawn without a graphics card, which some machines do slowly
+	limit=55; case $s in *gui) limit=180 ;; esac
 	systemd-run --user --scope -q -p Delegate=yes \
 		unshare -Urnm --pid --fork --kill-child --mount-proc --map-root-user $auto \
-		timeout 55 bash "$here/scenarios.sh" "$s" "$work" >"$work/$s/out" 2>&1 &
+		timeout $limit bash "$here/scenarios.sh" "$s" "$work" >"$work/$s/out" 2>&1 &
 	pids+=($!)
 done
 rc=0 i=0
 for s in "$@"; do
-	if wait "${pids[$i]}"; then r=PASS; else r=FAIL rc=1; fi
+	wait "${pids[$i]}"; e=$?
+	case $e in 0) r=PASS ;; 124) r="FAIL (took too long)" rc=1 ;; *) r=FAIL rc=1 ;; esac
 	echo "== $s: $r"
 	cat "$work/$s/out"
 	i=$((i + 1))
