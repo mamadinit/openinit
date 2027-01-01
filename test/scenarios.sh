@@ -162,7 +162,13 @@ if [ $name = gui ] || [ $name = v2ray-gui ]; then
 fi
 
 is "before: direct" $DIRECT "$(get http://foreign.com)"
-[ $fails = 0 ] || { cat $dir/internet.log; exit 1; } # the test bed itself is broken
+[ $fails = 0 ] || { # the test bed itself is broken
+	cat $dir/internet.log
+	ls -l /etc/resolv.conf; cat /etc/resolv.conf; ip -br addr; ip route
+	curl -4 -sv -m 5 http://foreign.com 2>&1 | head -5
+	curl -4 -sv -m 5 http://93.184.216.34 2>&1 | head -5
+	exit 1
+}
 case $name in v2ray*) ;; *) openinit import $dir/client.ovpn --name "test profile" 2>&1 | sed 's/^/  | /' ;; esac
 
 case $name in
