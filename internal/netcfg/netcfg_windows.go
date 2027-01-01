@@ -223,6 +223,19 @@ func TunnelExists() bool {
 
 // waitAddress waits until the tunnel can be used. openvpn reports success a
 // little before Windows has finished checking the address.
+// stopForwarding makes Windows accept answers from the tunnel although the best
+// route to their sender is another one, which is normal when only some sockets
+// use the tunnel. An adapter that forwards drops them, and the V2Ray core
+// creates it like that.
+func stopForwarding(tun winipcfg.LUID) error {
+	i, err := tun.IPInterface(windows.AF_INET)
+	if err != nil || !i.ForwardingEnabled {
+		return err
+	}
+	i.ForwardingEnabled = false
+	return i.Set()
+}
+
 func waitAddress(tun winipcfg.LUID) error {
 	for range 100 {
 		rows, _ := winipcfg.GetUnicastIPAddressTable(windows.AF_UNSPEC)
@@ -287,6 +300,11 @@ func (p Plan) apply() error {
 		tunIndex = 0
 	} else if err := waitAddress(tun); err != nil {
 		return err
+	}
+	if !p.Down && (!p.Tunnel || p.OnlyListed) {
+		if err := stopForwarding(tun); err != nil {
+			return fmt.Errorf("adapter: %w", err)
+		}
 	}
 	servers = unique(append(servers, p.Servers...))
 	current = &p
