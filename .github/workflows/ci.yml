@@ -68,9 +68,35 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR=/run/user/$(id -u)
           export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-          test/run.sh tunnel failover ipv6 apps proxy auth hotspot v2ray v2ray-links v2ray-hotspot v2ray-long > out.log 2>&1 && ok=1 || ok=
+          test/run.sh tunnel failover ipv6 apps proxy both auth hotspot v2ray v2ray-manual v2ray-links v2ray-hotspot v2ray-long > out.log 2>&1 && ok=1 || ok=
           cat out.log
           [ "$ok" ] || { echo "::error title=Linux end-to-end::$(grep -E -A8 "FAIL" out.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+
+  linux-window:
+    runs-on: ubuntu-26.04 # needs libadwaita 1.7
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - name: Prepare
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq openvpn nftables iptables dnsmasq-base dbus python3-gi gir1.2-nm-1.0 gir1.2-gtk-4.0 gir1.2-adw-1 qrencode xvfb xauth dnsutils curl uidmap >/dev/null
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+      - name: Use the window
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          mkdir -p dist/shots/gui dist/shots/v2ray
+          SHOTS=$PWD/dist/shots/gui test/run.sh gui > out.log 2>&1 && ok=1 || ok=
+          SHOTS=$PWD/dist/shots/v2ray test/run.sh v2ray-gui >> out.log 2>&1 || ok=
+          cat out.log
+          [ "$ok" ] || { echo "::error title=Linux window::$(grep -E "FAIL|Error|File|error" out.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: linux-window, path: dist/shots, if-no-files-found: ignore }
 
   windows:
     runs-on: windows-2025
